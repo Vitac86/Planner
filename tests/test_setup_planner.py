@@ -1,12 +1,19 @@
 """Offline checks for the explicit installer and the read-only Windows launcher."""
+from io import BytesIO
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 
 from scripts import setup_planner as installer
+
+
+LAUNCHERS = ("setup_planner.bat", "start_planner.bat")
 
 
 @pytest.fixture
@@ -99,3 +106,77 @@ def test_windows_launcher_does_not_install_dependencies():
     assert 'pushd "%~dp0"' in start and 'pushd "%~dp0"' in setup
     assert r".venv\Scripts\python.exe" in start
     assert r"scripts\setup_planner.py" in setup
+
+
+@pytest.mark.parametrize("name", LAUNCHERS)
+def test_cmd_files_are_ascii_without_bom_and_only_use_crlf(name):
+    payload = (installer.ROOT / name).read_bytes()
+    assert payload.isascii() and payload.startswith(b"@echo off\r\n")
+    assert payload.endswith(b"\r\n")
+    lines = payload.split(b"\r\n")
+    assert all(b"\n" not in line and b"\r" not in line for line in lines)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="Needs a local Git executable")
+@pytest.mark.parametrize("autocrlf", ["true", "false", "input"])
+def test_batch_files_keep_exact_crlf_in_git_blobs_and_source_zip(tmp_path, autocrlf):
+    # A checkout with eol=crlf can mask LF-only blobs in a downloaded source ZIP.
+    # Stage into an isolated throwaway repository without touching the real index.
+    for name in (".gitattributes", *LAUNCHERS):
+        shutil.copyfile(installer.ROOT / name, tmp_path / name)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", f"core.autocrlf={autocrlf}", *args], cwd=tmp_path, env=env,
+        )
+
+    git("init", "--quiet")
+    git("add", "--", ".gitattributes", *LAUNCHERS)
+    tree = git("write-tree").decode("ascii").strip()
+    with ZipFile(BytesIO(git("archive", "--format=zip", tree))) as archive:
+        for name in LAUNCHERS:
+            expected = (installer.ROOT / name).read_bytes()
+            assert git("cat-file", "blob", f"{tree}:{name}") == expected
+            assert archive.read(name) == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires cmd.exe")
+def test_real_cmd_launchers_in_cyrillic_path_with_spaces_and_ampersand(project):
+    # Use the real Python interpreter, with local stand-ins for the installer
+    # and UI. No pip, network connections, or access to the user's profile.
+    for name in LAUNCHERS:
+        shutil.copyfile(installer.ROOT / name, project / name)
+    env = project / ".venv"
+    subprocess.run(
+        [sys.executable, "-I", "-m", "venv", "--without-pip", str(env)], check=True,
+    )
+    (env / "Lib" / "site-packages" / "PySide6.py").write_text(
+        "QtQml = QtQuick = QtQuickControls2 = object()\n", encoding="ascii",
+    )
+    (project / "scripts").mkdir()
+    check = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "assert os.path.samefile(sys.prefix, Path.cwd() / '.venv')\n"
+        "assert sys.flags.utf8_mode\n"
+    )
+    (project / "scripts" / "setup_planner.py").write_text(
+        check + "assert sys.flags.isolated\nPath('setup-ok').touch()\n", encoding="ascii",
+    )
+    (project / "run_desktop.py").write_text(
+        check + "assert sys.argv[1:] == ['two words']\nPath('start-ok').touch()\n",
+        encoding="ascii",
+    )
+
+    def run(name, args=""):
+        result = subprocess.run(
+            f'cmd.exe /d /v:off /s /c ""{project / name}"{args}"',
+            cwd=project.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    run("setup_planner.bat")
+    assert (project / "setup-ok").exists()
+    run("start_planner.bat", ' "two words"')
+    assert (project / "start-ok").exists()

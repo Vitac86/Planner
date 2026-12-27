@@ -1,55 +1,55 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-chcp 65001 >nul 2>&1
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
+pushd "%~dp0" || goto :badFolder
 
-pushd "%~dp0" || (
-  echo Не удалось открыть папку Planner. Распакуйте проект в доступную папку.
-  pause
-  exit /b 1
-)
+if not exist "run_desktop.py" goto :incomplete
 
-if not exist "run_desktop.py" (
-  echo Рядом с этим файлом нет run_desktop.py. Распакуйте весь проект.
-  goto :failed
-)
+rem Prefer the local environment. Never install packages during startup.
+set "CHECK_VERSION=import sys; sys.exit(sys.version_info < (3, 11))"
+set "PY=.venv\Scripts\python.exe"
+if exist "%PY%" goto :localPython
+set "PY=venv\Scripts\python.exe"
+if exist "%PY%" goto :localPython
+set "PY=py -3"
+%PY% -I -c "%CHECK_VERSION%" >nul 2>&1 && goto :checkQt
+set "PY=python"
+%PY% -I -c "%CHECK_VERSION%" >nul 2>&1 && goto :checkQt
+echo Install Python 3.11 or newer from https://www.python.org/downloads/
+echo Then run setup_planner.bat.
+goto :failed
 
-rem Prefer the project environment. Never install packages during startup.
-set "PY="
-if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"
-if not defined PY if exist "venv\Scripts\python.exe" set "PY=venv\Scripts\python.exe"
-if not defined PY (
-  py -3 -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1 && set "PY=py -3"
-)
-if not defined PY (
-  python -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1 && set "PY=python"
-)
+:localPython
+%PY% -I -c "%CHECK_VERSION%" >nul 2>&1 && goto :checkQt
+echo This project's Python environment is unusable or older than 3.11.
+echo Close Planner, rename the old environment and run setup_planner.bat.
+goto :failed
 
-if not defined PY goto :needPython
-%PY% -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1
-if errorlevel 1 goto :needPython
-
+:checkQt
 %PY% -c "from PySide6 import QtQml, QtQuick, QtQuickControls2" >nul 2>&1
-if errorlevel 1 (
-  echo Не удалось загрузить PySide6. Для установки зависимостей откройте setup_planner.bat.
-  goto :failed
-)
+if errorlevel 1 goto :missingQt
 
-%PY% -u "run_desktop.py" %*
+%PY% -X utf8 -u "run_desktop.py" %*
 set "RC=%ERRORLEVEL%"
-if not "%RC%"=="0" (
-  echo Planner завершился с кодом %RC%. Если отсутствуют зависимости, откройте setup_planner.bat.
-  pause
-)
+if "%RC%"=="0" goto :done
+echo Planner exited with code %RC%. Check the error above.
+pause
+:done
 popd
 endlocal & exit /b %RC%
 
-:needPython
-echo Нужен Python 3.11 или новее. Установите его с https://www.python.org/downloads/
-echo Затем откройте setup_planner.bat.
-
+:missingQt
+echo Cannot load PySide6. Run setup_planner.bat and try again.
+goto :failed
+:incomplete
+echo Missing run_desktop.py. Extract the entire ZIP before starting Planner.
 :failed
 popd
+pause
+exit /b 1
+
+:badFolder
+echo Cannot open the Planner folder. Extract the ZIP to a writable location.
 pause
 exit /b 1
