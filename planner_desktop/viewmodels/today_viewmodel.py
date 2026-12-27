@@ -96,8 +96,10 @@ class TodayViewModel(TaskActionsViewModel):
         self._reload_plan()
 
     def _reload_plan(self) -> None:
-        self._plan = DayPlan(self._repository.list_all(), self._now().date(),
-                             self._service.pending_task_uids())
+        day = self._now().date()
+        candidates = getattr(self._repository, "agenda_candidates", None)
+        tasks = candidates(day) if candidates else self._repository.list_all()
+        self._plan = DayPlan(tasks, day, self._service.pending_task_uids())
         # An initial Calendar import can contain years of old meetings.
         if not self._overdue_touched:
             if len(self._plan.groups["overdue"]) > 3:
@@ -276,18 +278,20 @@ class TodayViewModel(TaskActionsViewModel):
         ))
 
     @Slot(str, int, result=bool)
-    def addQuick(self, text: str, priority: int) -> bool:
+    @Slot(str, int, "QVariantList", result=bool)
+    def addQuick(self, text: str, priority: int, tag_ids=()) -> bool:
         """Компактный Quick Add с лёгким разбором ввода: «Отчет 15:00»,
         «Позвонить Ивану завтра». Разбор консервативный (см. quick_parse),
         приоритет приходит из компактной строки."""
         parsed = parse_natural(text, today=self._now().date())
-        return self._create_from_command(parsed.to_command(), priority=priority)
+        return self._create_from_command(parsed.to_command(), priority=priority, tag_ids=tag_ids)
 
     @Slot(str, str, int, bool, bool, str, str, str, result=bool)
+    @Slot(str, str, int, bool, bool, str, str, str, "QVariantList", result=bool)
     def addTaskDetailed(self, title: str, notes: str, priority: int,
                         add_to_calendar: bool, is_all_day: bool,
                         date_text: str, time_text: str,
-                        duration_text: str) -> bool:
+                        duration_text: str, tag_ids=()) -> bool:
         """Развёрнутый Quick Add: явные поля расписания + приоритет."""
         return self._create_from_command(
             QuickAddCommand(
@@ -299,12 +303,12 @@ class TodayViewModel(TaskActionsViewModel):
                 time_text=time_text,
                 duration_text=duration_text,
             ),
-            priority=priority,
+            priority=priority, tag_ids=tag_ids,
         )
 
     def _create_from_command(self, command: QuickAddCommand,
-                             priority: int | None = None) -> bool:
-        dedupe_key = f"{command!r}\x1f{priority!r}"
+                             priority: int | None = None, tag_ids=()) -> bool:
+        dedupe_key = f"{command!r}\x1f{priority!r}\x1f{tuple(tag_ids)!r}"
         if not self._begin("quickAdd", dedupe_key, dedupe=True):
             return False
         try:
@@ -320,7 +324,15 @@ class TodayViewModel(TaskActionsViewModel):
                 return False
             if priority is not None:
                 result.task.priority = normalize_priority(priority)
+            if tag_ids:
+                tags = self._service.tag_service
+                if tags is None:
+                    raise ValueError("Сервис тегов недоступен.")
+                # The SQLite adapter writes the task and its links in one transaction.
+                result.task.tags = tuple(t.name for t in tags.resolve_tag_ids(tag_ids))
             self._service.create_task(result.task)
+            if tag_ids and isinstance(self._repository, FakeTaskRepository):
+                tags.set_task_tags(result.task.uid, tag_ids)
         except Exception as exc:  # в том числе repository/Calendar queue
             message = f"Не удалось добавить задачу: {exc}"
             self._set_error(message)

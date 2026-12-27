@@ -6,7 +6,7 @@ import sys
 import textwrap
 
 
-def test_desktop_daily_workflow(tmp_path):
+def _run_interactions(tmp_path, steps):
     script = textwrap.dedent("""
         from datetime import date, timedelta
         from PySide6.QtCore import QObject, QPointF, Qt
@@ -57,6 +57,24 @@ def test_desktop_daily_workflow(tmp_path):
             QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, center)
             QTest.qWait(180)
 
+    """) + textwrap.dedent(steps) + textwrap.dedent("""
+        view.close()
+        window.settings_viewmodel.stopAutoSync()
+        shiboken6.delete(window.engine)
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software",
+             "PLANNER_DESKTOP_DATA_DIR": str(tmp_path), "PLANNER_DESKTOP_DEMO": "0"},
+        capture_output=True, text=True, timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    for warning in ("ReferenceError:", "TypeError:", "Binding loop", "ambiguous"):
+        assert warning not in result.stderr, result.stderr
+
+
+def test_desktop_daily_workflow(tmp_path):
+    _run_interactions(tmp_path, """
         view.resize(1240, 800)
         QTest.qWait(220)
         click(find("addDailyHabit"))
@@ -143,19 +161,112 @@ def test_desktop_daily_workflow(tmp_path):
         assert find("appToast").property("actionText") == "Отменить"
         press(Qt.Key_Z, Qt.ControlModifier)
         assert not window.repository.get_by_uid(task.uid).completed
-        view.close()
-        window.settings_viewmodel.stopAutoSync()
-        shiboken6.delete(window.engine)
     """)
-    result = subprocess.run(
-        [sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
-        env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software",
-             "PLANNER_DESKTOP_DATA_DIR": str(tmp_path), "PLANNER_DESKTOP_DEMO": "0"},
-        capture_output=True, text=True, timeout=45,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    for warning in ("ReferenceError:", "TypeError:", "Binding loop", "ambiguous"):
-        assert warning not in result.stderr, result.stderr
+
+
+def test_tag_controls_through_quick_add_editor_and_search(tmp_path):
+    _run_interactions(tmp_path, """
+        view.resize(680, 560)
+        QTest.qWait(240)
+        find("quickAddTitle").setProperty("text", "Разобрать почту")
+        click(find("quickAddDetails"))
+        picker = find("quickAddTags")
+        field = picker.findChild(QObject, "newTagName")
+        for name in ("Работа", "Архив", "работа"):
+            field.setProperty("text", name)
+            field.forceActiveFocus()
+            press(Qt.Key_Return)
+        assert len(vm.availableTags) == 2
+        click(visual("removeTagButton", visual("selectedTag_2", picker)))
+        assert not picker.property("editing")
+        click(find("quickAddDetails"))
+        click(find("quickAddSubmit"))
+        [task] = window.repository.list_all()
+        assert task.tags == ("Работа",)
+
+        click(visual("taskMore", visual("todayCard_" + task.uid)))
+        click(visual("taskTagsAction"))
+        editor = find("todayEditorDialog")
+        assert editor.property("visible")
+        picker = editor.findChild(QObject, "editorTags")
+        click(visual("selectedTag_1", picker))
+        rename = picker.findChild(QObject, "renameTagInput")
+        assert rename.hasActiveFocus()
+        rename.setProperty("text", "Архив")
+        press(Qt.Key_Return)
+        assert "уже существует" in picker.property("validationError")
+        rename.setProperty("text", "Проект")
+        press(Qt.Key_Return)
+        assert window.repository.get_by_uid(task.uid).tags == ("Проект",)
+        picker.findChild(QObject, "newTagName").setProperty("text", "Брокер")
+        press(Qt.Key_S, Qt.ControlModifier)
+        wait_closed(editor)
+        assert window.repository.get_by_uid(task.uid).tags == ("Брокер", "Проект")
+
+        press(Qt.Key_F, Qt.ControlModifier)
+        combo = find("searchTagPicker")
+        assert combo.property("count") == 3
+        click(combo)
+        press(Qt.Key_Home)
+        press(Qt.Key_Return)
+        assert window.search_viewmodel.tagFilters == ["Архив"]
+        assert window.search_viewmodel.resultCount == 0
+        window.search_viewmodel.clearFilters()
+        QTest.qWait(230)
+        click(visual("taskMore", visual("searchCard_" + task.uid)))
+        click(visual("taskTagsAction"))
+        editor = find("globalSearchEditorDialog")
+        assert editor.property("visible")
+        picker = editor.findChild(QObject, "editorTags")
+        click(visual("removeTagButton", visual("selectedTag_1", picker)))
+        press(Qt.Key_S, Qt.ControlModifier)
+        wait_closed(editor)
+        assert window.repository.get_by_uid(task.uid).tags == ("Брокер",)
+        assert window.search_viewmodel.resultCount == 1
+    """)
+
+
+def test_create_a_tag_on_a_multi_selection_without_any_existing_tags(tmp_path):
+    _run_interactions(tmp_path, """
+        view.resize(680, 560)
+        QTest.qWait(180)
+        assert vm.addQuick("Согласовать сроки", 0)
+        assert vm.addQuick("Обновить договор", 0)
+        vm.selectAllVisible()
+        QTest.qWait(250)
+        assert vm.selectedCount == 2 and not vm.availableTags
+        toolbar = find("todayBulkToolbar")
+        click(visual("bulkOptions", toolbar))
+        click(visual("bulkNewTagAction"))
+        field = visual("bulkNewTagName", toolbar)
+        assert field.hasActiveFocus()
+        field.setProperty("text", "я" * 33)
+        press(Qt.Key_Return)
+        assert field.hasActiveFocus() and not vm.availableTags
+        field.setProperty("text", "Клиент")
+        press(Qt.Key_Return)
+        assert not toolbar.property("addingTag")
+        assert not view.property("anyDialogOpen")
+        assert all(t.tags == ("Клиент",) for t in window.repository.list_all())
+
+        # Failed renames in settings must keep the active field and its text.
+        press(Qt.Key_4, Qt.ControlModifier)
+        click(find("settingsTasksTab"))
+        new = find("settingsCreateTagField")
+        new.forceActiveFocus()
+        new.setProperty("text", "Партнёр")
+        press(Qt.Key_Return)
+        original = visual("settingsTagName_1")
+        original.forceActiveFocus()
+        original.setProperty("text", "Партнёр")
+        press(Qt.Key_Return)
+        assert window.settings_viewmodel.tagError and original.hasActiveFocus()
+        assert original.property("text") == "Партнёр"
+        original.setProperty("text", "Заказчик")
+        press(Qt.Key_Return)
+        assert not window.settings_viewmodel.tagError
+        assert all(t.tags == ("Заказчик",) for t in window.repository.list_all())
+    """)
 
 
 def test_entry_point_closes_without_invalid_qml_bindings(tmp_path):

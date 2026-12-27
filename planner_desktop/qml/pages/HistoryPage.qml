@@ -102,7 +102,7 @@ Item {
                 clip: true
                 spacing: Theme.spacingLg
                 visible: !historyVm.isEmpty
-                model: historyVm.groups
+                model: page.visible ? historyVm.groups : []
                 boundsBehavior: Flickable.StopAtBounds
                 focus: true
                 ScrollBar.vertical: ScrollBar {}

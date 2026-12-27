@@ -283,7 +283,9 @@ Popup {
                     actionsEnabled: !search.vm.busy
                     onSelectionRequested: (uid, ctrl, shift) =>
                         search.vm.selectTaskWithModifiers(uid, ctrl, shift)
+                    objectName: "searchCard_" + modelData.uid
                     onOpenRequested: uid => editorDialog.openForEdit(uid)
+                    onTagsRequested: uid => editorDialog.openForTags(uid)
                     onToggleRequested: uid => search.vm.toggleCompleted(uid)
                     onDeleteRequested: uid => deleteDialog.openFor(uid)
                     onDuplicateRequested: uid => search.vm.duplicateTask(uid)

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # "end" — зарезервированное слово SQL, поэтому в кавычках.
 CREATE_TASKS_TABLE = """
@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     google_calendar_recurring_event_id TEXT,
     google_calendar_original_start TEXT,
     updated_at TEXT NOT NULL,
-    deleted_at TEXT
+    deleted_at TEXT,
+    track_overdue INTEGER NOT NULL DEFAULT 1
 )
 """
 
@@ -724,6 +725,14 @@ def _migrate_completed_at(connection: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_overdue_tracking(connection: sqlite3.Connection) -> None:
+    """v12 → v13. Existing links have no reliable origin, so retain their behavior."""
+    if "track_overdue" not in _column_names(connection, "tasks"):
+        connection.execute(
+            "ALTER TABLE tasks ADD COLUMN track_overdue INTEGER NOT NULL DEFAULT 1"
+        )
+
+
 def _migrate_series_columns(connection: sqlite3.Connection) -> None:
     """Аддитивные колонки привязки задач к локальной серии (v5 -> v6).
 
@@ -900,6 +909,7 @@ def create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(CREATE_TEMPLATE_TAGS_INDEX)
     _migrate_completed_at(connection)
     _migrate_series_columns(connection)
+    _migrate_overdue_tracking(connection)
     connection.execute(CREATE_TASK_OCCURRENCE_INDEX)
     connection.execute(CREATE_TASK_SERIES_INDEX)
     connection.execute(CREATE_EXTERNAL_CALENDAR_SERIES_TABLE)

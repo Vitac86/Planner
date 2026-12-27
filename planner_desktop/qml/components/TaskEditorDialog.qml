@@ -37,6 +37,8 @@ Dialog {
     property string _draftContext: "editor:new"
     property string _draftUid: ""
     property var _draftBaseData: ({})
+    property var _draftBaseline: ({})
+    property var draftConflicts: []
 
     // Экземпляр ЛОКАЛЬНОЙ серии (Phase 3.2A): сохранение всегда идёт через
     // явный выбор области изменений (SeriesScopeDialog).
@@ -106,6 +108,7 @@ Dialog {
     onSchedModeChanged: _draftChanged()
     onRecurEnabledChanged: _draftChanged()
     onAboutToHide: {
+        if (compareDraft.visible) compareDraft.close()
         _persistDraft()
         if (draftStore) draftStore.flush()
         _draftActive = false
@@ -160,7 +163,7 @@ Dialog {
     // Ctrl+S сохраняет, пока диалог открыт (и не мешает окну, когда закрыт).
     Shortcut {
         sequence: "Ctrl+S"
-        enabled: taskEditorDialog.opened && taskEditorDialog.activeFocus
+        enabled: taskEditorDialog.opened && taskEditorDialog.activeFocus && !compareDraft.visible
                  && !timeField.pickerOpen && !dateField.pickerOpen && !tagPicker.pickerOpen
         onActivated: taskEditorDialog.submit()
     }
@@ -193,9 +196,76 @@ Dialog {
     }
 
     function _persistDraft() {
-        if (draftStore && _draftActive && !_draftHydrating
-                && (_draftTouched || draftRestored))
-            draftStore.saveDraft(_draftContext, _draftUid, _draftPayload())
+        if (!draftStore || !_draftActive || _draftHydrating || !(_draftTouched || draftRestored))
+            return
+        var fields = _draftPayload()
+        var patch = _draftUid ? draftStore.editorPatch(_draftBaseline, fields) : fields
+        draftStore.saveDraft(_draftContext, _draftUid, patch)
+        if (_draftUid && Object.keys(patch).length === 0) {
+            draftConflicts = []
+            _draftTouched = false
+            draftRestored = false
+        }
+    }
+
+    // Compare the same values the controls display (including duration defaults).
+    // A changed database field not touched by this form always wins.
+    function _loadEditor(data, patch) {
+        _draftHydrating = true
+        _draftBaseData = data
+        _resetForm(data)
+        _draftBaseline = _draftPayload()
+        draftConflicts = []
+        if (patch && Object.keys(patch).length > 0) {
+            if (_draftUid && draftStore) {
+                var merged = draftStore.mergeEditorPatch(patch, _draftBaseline)
+                _draftBaseline = merged.base
+                draftConflicts = merged.conflicts
+                patch = merged.fields
+            }
+            _restoreFields(patch)
+        }
+        _draftHydrating = false
+        return patch && Object.keys(patch).length > 0
+    }
+
+    function _checkCurrentEdit(scopeChosen) {
+        if (!isEdit || !draftStore) return true
+        var latest = vm.editorDataFor(taskUid)
+        if (!latest || !latest.exists) {
+            inputError = "Задача удалена. Скопируйте нужный текст перед закрытием."
+            return false
+        }
+        if (!!latest.isSeriesOccurrence !== seriesOccurrence
+                || !!latest.isRecurringInstance !== recurringInstance
+                || (latest.seriesUid || "") !== seriesUid) {
+            inputError = "Изменилась связь с серией. Скопируйте правки и откройте задачу заново."
+            return false
+        }
+        if (JSON.stringify(latest) !== JSON.stringify(_draftBaseData)) {
+            var patch = draftStore.editorPatch(_draftBaseline, _draftPayload())
+            _loadEditor(latest, patch)
+            _persistDraft()
+            if (scopeChosen && !draftConflicts.length) {
+                inputError = "Серия изменилась. Проверьте данные и выберите область изменений заново."
+                return false
+            }
+        }
+        if (!draftConflicts.length) return true
+        compareDraft.open()
+        return false
+    }
+
+    function resolveDraftField(useMine) {
+        if (!draftConflicts.length) return
+        var latest = draftConflicts[0].latest
+        _draftHydrating = true
+        if (!useMine) _restoreFields(latest)
+        _draftBaseline = Object.assign({}, _draftBaseline, latest)
+        draftConflicts = draftConflicts.slice(1)
+        _draftHydrating = false
+        _draftChanged()
+        if (!draftConflicts.length) compareDraft.close()
     }
 
     function _restoreFields(data) {
@@ -223,19 +293,14 @@ Dialog {
     function _beginDraft(data, context, uid, restore) {
         _persistDraft()
         _draftActive = false
-        _draftHydrating = true
         _draftTouched = false
         draftRestored = false
         _draftContext = context
         _draftUid = uid
-        _draftBaseData = data
-        _resetForm(data)
         var saved = draftStore && restore ? draftStore.loadDraft(context, uid) : ({})
-        if (saved && Object.keys(saved).length > 0) {
-            _restoreFields(saved)
-            draftRestored = true
-        }
-        _draftHydrating = false
+        draftRestored = _loadEditor(data, saved)
+        if (!draftRestored && saved && Object.keys(saved).length)
+            draftStore.discardDraft(context, uid)
         _draftActive = true
     }
 
@@ -247,7 +312,7 @@ Dialog {
             _draftActive = false
             close()
         } else {
-            _resetForm(original)
+            _loadEditor(original, {})
         }
         draftRestored = false
         _draftTouched = false
@@ -374,15 +439,27 @@ Dialog {
         taskUid = ""
         recurringInstance = false
         var defaults = vm.newScheduledDefaults()
+        // Without an explicit slot the next hour may be tomorrow at 00:00.
+        // Other selected days and explicit grid times remain authoritative.
+        var followClock = !prefillTimeText && prefillDateText === defaults.todayText
         _beginDraft({
             mode: defaults.mode,
-            dateText: (prefillDateText && prefillDateText.length > 0)
-                      ? prefillDateText : defaults.dateText,
+            dateText: prefillDateText && !followClock ? prefillDateText : defaults.dateText,
             slotRequested: !!prefillDateText || !!prefillTimeText,
             timeText: prefillTimeText || defaults.timeText, durationText: _defaultDuration()
         }, "editor:new", "", true)
         open()
         titleField.forceActiveFocus()
+    }
+
+    function openForTags(uid) {
+        openForEdit(uid)
+        Qt.callLater(function() {
+            if (!taskEditorDialog.visible || taskUid !== uid) return
+            tagPicker.focusTags()
+            formScroll.contentItem.contentY = Math.max(0,
+                formScroll.contentHeight - formScroll.availableHeight)
+        })
     }
 
     function openForEdit(uid) {
@@ -445,6 +522,7 @@ Dialog {
     }
 
     function _saveScoped(scope) {
+        if (!_checkCurrentEdit(true)) return
         // Phase 3.2B3C1: «Этот и будущие» для связанной серии — удалённое
         // разделение на два мастера через отдельный диалог подтверждения.
         if (scope === "this_and_future" && taskEditorDialog.seriesLinkedToGoogle) {
@@ -505,7 +583,7 @@ Dialog {
     }
 
     function submit() {
-        if (vm.busy || !_draftActive)
+        if (vm.busy || !_draftActive || compareDraft.visible || !tagPicker.finishInput() || !_checkCurrentEdit(false))
             return
         // Вернуть первое некорректное поле в видимую часть формы.
         // Незавершённые поля обрабатываем до вызова сервиса.
@@ -641,6 +719,114 @@ Dialog {
         onConfirmed: taskEditorDialog._openTemplate(pending)
     }
 
+    Dialog {
+        id: compareDraft
+        objectName: "editorDraftComparison"
+        readonly property var conflict: taskEditorDialog.draftConflicts[0] || null
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        focus: true
+        padding: 20
+        width: Math.min(570, parent ? parent.width - 40 : 570)
+        closePolicy: Popup.CloseOnEscape
+        background: Panel { radius: Theme.radiusLarge }
+
+        function describe(data) {
+            if (!conflict || !data) return ""
+            switch (conflict.key) {
+            case "priority": return Theme.priorityName(data.priority)
+            case "completed": return data.completed ? "Выполнено" : "В работе"
+            case "mode":
+                if (data.mode === "none") return "Без даты"
+                return data.dateText + (data.mode === "allday" ? " · Весь день"
+                       : " · " + data.timeText + " · " + data.durationText + " мин")
+            case "tagIds":
+                var tags = taskEditorDialog.vm.availableTags
+                return data.tagIds.map(id => {
+                    var tag = tags.find(item => Number(item.id) === Number(id))
+                    return tag ? tag.name : "Удалённый тег"
+                }).join(", ") || "Без тегов"
+            case "rule":
+                var payload = taskEditorDialog._recurrencePayload()
+                payload.rule = data.rule
+                var res = taskEditorDialog.vm.recurrenceSummary(payload)
+                return res.ok ? res.summary : res.error
+            default: return data[conflict.key] || "Пусто"
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: compareDraft.conflict ? compareDraft.conflict.label : ""
+                    font.pixelSize: Theme.fontTitle
+                    font.weight: Font.DemiBold
+                    color: Theme.textPrimary
+                }
+                IconButton { iconName: "close"; tip: "Решить позже"; onClicked: compareDraft.close() }
+            }
+            Label {
+                text: "Выберите значение для формы. Задача изменится только после сохранения."
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontBody
+            }
+            component Version: ColumnLayout {
+                property bool mine: false
+                Layout.fillWidth: true
+                Label {
+                    text: parent.mine ? "В черновике" : "В задаче сейчас"
+                    font.pixelSize: Theme.fontCaption
+                    color: Theme.textMuted
+                }
+                ScrollView {
+                    id: preview
+                    readonly property bool useMine: parent.mine
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(94, value.implicitHeight + 14)
+                    clip: true
+                    contentWidth: availableWidth
+                    background: Rectangle { radius: Theme.radiusSmall; color: Theme.surfaceMuted }
+                    TextEdit {
+                        id: value
+                        width: preview.availableWidth
+                        padding: 7
+                        readOnly: true
+                        selectByMouse: true
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        font.pixelSize: Theme.fontBody
+                        color: Theme.textPrimary
+                        text: compareDraft.conflict ? compareDraft.describe(preview.useMine
+                              ? taskEditorDialog._draftPayload() : compareDraft.conflict.latest) : ""
+                    }
+                }
+            }
+            Version {}
+            Version { mine: true }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                AppButton {
+                    objectName: "draftUseCurrent"
+                    variant: "secondary"
+                    text: "Взять из задачи"
+                    onClicked: taskEditorDialog.resolveDraftField(false)
+                }
+                AppButton {
+                    objectName: "draftUseMine"
+                    variant: "secondary"
+                    text: "Оставить из черновика"
+                    onClicked: taskEditorDialog.resolveDraftField(true)
+                }
+            }
+        }
+    }
+
     component FieldLabel: Label {
         font.pixelSize: Theme.fontCaption + 1
         font.weight: Font.Medium
@@ -730,6 +916,23 @@ Dialog {
             font.pixelSize: Theme.fontCaption
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
+        }
+
+        RowLayout {
+            visible: taskEditorDialog.draftConflicts.length > 0
+            Layout.fillWidth: true
+            Label {
+                text: "Задача и черновик различаются. Выберите версию спорных полей."
+                color: Theme.warningText
+                font.pixelSize: Theme.fontBody
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            AppButton {
+                objectName: "editorCompareDraft"
+                text: "Сравнить"
+                onClicked: compareDraft.open()
+            }
         }
 
         // Шапка, ошибки и действия закреплены. В длинной форме Tab и Shift+Tab

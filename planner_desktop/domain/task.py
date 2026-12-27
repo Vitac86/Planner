@@ -66,6 +66,9 @@ class Task:
     # Тумбстоун: удаление помечается, а не стирает запись, чтобы будущая
     # синхронизация могла отправить delete в Calendar.
     deleted_at: Optional[datetime] = None
+    # Local preference for the overdue section. A Calendar link alone does
+    # not indicate whether this task originated in Planner or in Google.
+    track_overdue: bool = True
 
     @property
     def is_deleted(self) -> bool:

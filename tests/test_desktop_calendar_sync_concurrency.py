@@ -203,6 +203,12 @@ def test_failed_local_update_is_not_overwritten_by_pull(sync):
     assert sync.store.count_terminal_ops() == 1
     edit(sync, "Corrected local title")
     sync.engine.sync_once()
+    # An edit after a failed send is not consent to overwrite the phone.
+    assert sync.gateway.get_event(event_id).summary == "Remote change"
+    conflict, = sync.store.list_terminal_ops()
+    assert "412" in conflict.last_error
+    sync.ui_store.retry_terminal_op(conflict.id, choice="local")
+    sync.engine.sync_once()
     assert sync.gateway.get_event(event_id).summary == "Corrected local title"
     assert sync.store.count_terminal_ops() == 0
 

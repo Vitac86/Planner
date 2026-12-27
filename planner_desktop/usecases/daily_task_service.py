@@ -10,17 +10,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from typing import List, Optional, Tuple
 
+from planner_desktop.domain.commands import parse_time
 from planner_desktop.domain.daily_task import (
     DailyTask,
     describe_mask,
     normalize_mask,
 )
 from planner_desktop.repositories.daily_task_repository import DailyTaskRepository
-
-TIME_FORMAT = "%H:%M"
 
 DAILY_NOT_FOUND_ERROR = "Ежедневная задача не найдена."
 EMPTY_TITLE_ERROR = "Название ежедневной задачи не может быть пустым."
@@ -30,13 +29,7 @@ BAD_TIME_ERROR = "Время должно быть в формате ЧЧ:ММ (
 
 def _valid_time(text: str) -> bool:
     text = (text or "").strip()
-    if not text:
-        return True
-    try:
-        datetime.strptime(text, TIME_FORMAT)
-        return True
-    except ValueError:
-        return False
+    return not text or parse_time(text) is not None
 
 
 def validate_daily(title: str, weekdays_mask: object, preferred_time: str) -> List[str]:
@@ -176,7 +169,7 @@ class DailyTaskService:
 def _occurrence_sort_key(task: DailyTask) -> Tuple[int, str, str]:
     # Задачи со временем идут раньше; пустое время — в конец (флаг 1).
     has_time = 0 if task.preferred_time.strip() else 1
-    return (has_time, task.preferred_time, task.title.lower())
+    return (has_time, task.preferred_time.zfill(5), task.title.lower())
 
 
 __all__ = [

@@ -139,7 +139,7 @@ Dialog {
     }
 
     function submit() {
-        if (!settingsVm || settingsVm.templateBusy)
+        if (!settingsVm || settingsVm.templateBusy || !tagPicker.finishInput())
             return
         var ok = dialog.isEdit
                  ? settingsVm.updateTemplate(dialog.templateUid, dialog._payload())

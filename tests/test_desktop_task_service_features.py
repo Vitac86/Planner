@@ -168,6 +168,83 @@ def test_edit_linked_priority_and_completion_stay_local(service, repo, queue):
     assert ops(queue) == []
 
 
+def _vacation(repo, recurring=False):
+    return repo.add(Task(
+        title="Отпуск",
+        start=datetime(2026, 12, 29),
+        end=datetime(2027, 1, 2),  # Exclusive end, four days.
+        is_all_day=True,
+        google_calendar_event_id="vacation",
+        google_calendar_recurring_event_id="annual" if recurring else None,
+    ))
+
+
+@pytest.mark.parametrize("recurring", [False, True])
+def test_multiday_editor_keeps_end_and_local_edits_do_not_sync(service, repo, queue, recurring):
+    task = _vacation(repo, recurring)
+    command = editor(title=task.title, priority=3, completed=True,
+                     add_to_calendar=True, is_all_day=True, date_text="2026-12-29")
+    assert service.edit_task(task.uid, command).ok
+    saved = repo.get_by_uid(task.uid)
+    assert saved.priority == 3 and saved.completed
+    assert (saved.start, saved.end) == (task.start, task.end)
+    assert ops(queue) == []
+
+    command.notes = "Уточнить билеты"
+    assert service.edit_task(task.uid, command).ok
+    saved = repo.get_by_uid(task.uid)
+    assert (saved.start, saved.end) == (task.start, task.end)
+    assert saved.notes == command.notes
+    assert ops(queue) == [("update", task.uid)]
+    if recurring:
+        command.date_text = "2026-12-30"
+        assert service.edit_task(task.uid, command).errors == [RESCHEDULE_RECURRING_ERROR]
+        assert repo.get_by_uid(task.uid).start == task.start
+
+
+@pytest.mark.parametrize("via", ["editor", "preset", "snooze", "grid"])
+def test_moving_multiday_event_keeps_exclusive_span(service, repo, queue, via):
+    task = _vacation(repo)
+    target = datetime(2026, 12, 31)
+    if via == "editor":
+        result = service.edit_task(task.uid, editor(
+            title=task.title, add_to_calendar=True, is_all_day=True, date_text="2026-12-31",
+        ))
+    elif via == "preset":
+        result = service.apply_scheduling_preset(task.uid, "today", now=target)
+    elif via == "snooze":
+        result = service.postpone_task(task.uid, "tomorrow", now=target - timedelta(days=1))
+    else:
+        result = service.convert_to_all_day(task.uid, target.date())
+    assert result.ok
+    saved = repo.get_by_uid(task.uid)
+    assert saved.is_all_day and saved.duration_minutes is None
+    assert (saved.start, saved.end) == (target, datetime(2027, 1, 4))
+    assert ops(queue) == [("update", task.uid)]
+
+
+def test_timed_shortcuts_cannot_silently_shorten_multiday_event(service, repo, queue):
+    task = _vacation(repo)
+    assert not service.apply_scheduling_preset(task.uid, "evening").ok
+    assert not service.postpone_task(task.uid, "later_today").ok
+    saved = repo.get_by_uid(task.uid)
+    assert (saved.start, saved.end) == (task.start, task.end)
+    assert ops(queue) == []
+
+
+def test_priority_edit_preserves_seconds_and_offset_for_timed_event(service, repo, queue):
+    start = datetime.fromisoformat("2027-01-01T23:00:45+03:00")
+    task = repo.add(Task(title="Встреча", start=start, end=start + timedelta(minutes=45),
+                         duration_minutes=45, google_calendar_event_id="meeting"))
+    result = service.edit_task(task.uid, scheduled_editor(
+        date_text="2027-01-01", time_text="23:00", priority=3,
+    ))
+    assert result.ok
+    saved = repo.get_by_uid(task.uid)
+    assert (saved.start, saved.end) == (task.start, task.end)
+    assert ops(queue) == []
+
+
 def test_recurring_text_and_local_fields_edit_preserves_schedule(
         service, repo, queue):
     created = service.create_from_editor(scheduled_editor()).task

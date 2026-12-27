@@ -69,6 +69,8 @@ from planner_desktop.sync.calendar_series_mapper import (
 from planner_desktop.sync.sync_types import (
     EVENT_STATUS_CONFIRMED,
     CalendarEvent,
+    EventAlreadyExists,
+    EventVersionChanged,
     NetworkUnavailableError,
     RemoteChangeBatch,
     RemoteMasterConflictError,
@@ -180,6 +182,9 @@ def event_to_insert_body(event: CalendarEvent) -> Dict[str, Any]:
         "summary": event.summary or "",
         "description": event.description or "",
     }
+    if event.id and not event.etag and "plannerInsert" in event.private_extended_properties:
+        body["id"] = event.id
+        body["extendedProperties"] = {"private": dict(event.private_extended_properties)}
     body["start"], body["end"] = times_to_body(event.start, event.end, event.is_all_day)
     return body
 
@@ -414,6 +419,17 @@ class GoogleCalendarGateway:
 
     # ---- push -------------------------------------------------------------------
 
+    def get_event(self, event_id: str) -> Optional[CalendarEvent]:
+        try:
+            item = self._service.events().get(
+                calendarId=self._calendar_id, eventId=event_id,
+            ).execute()
+        except Exception as exc:
+            if _http_status(exc) in (404, 410):
+                return None
+            raise _classify(exc, "get_event") from exc
+        return payload_to_event(item)
+
     def insert_event(self, event: CalendarEvent) -> CalendarEvent:
         if event.recurrence_lines:
             raise TerminalGatewayError(
@@ -425,20 +441,29 @@ class GoogleCalendarGateway:
                 calendarId=self._calendar_id, body=body,
             ).execute()
         except Exception as exc:  # классифицируем в ошибки шлюза
+            if "id" in body and _http_status(exc) == 409:
+                raise EventAlreadyExists("HTTP 409") from exc
             raise _classify(exc, "insert_event") from exc
         return payload_to_event(created)
 
-    def patch_event(self, event_id: str, patch: Mapping[str, Any]) -> CalendarEvent:
+    def patch_event(
+        self, event_id: str, patch: Mapping[str, Any], *, expected_etag: Optional[str] = None,
+    ) -> CalendarEvent:
         if "recurrence" in patch or "recurrence_lines" in patch:
             raise TerminalGatewayError(
                 "Изменение повторяющегося мастера отложено до Phase 3.2B2."
             )
         body = patch_to_body(patch)
         try:
-            updated = self._service.events().patch(
+            request = self._service.events().patch(
                 calendarId=self._calendar_id, eventId=event_id, body=body,
-            ).execute()
+            )
+            if expected_etag:
+                request.headers["If-Match"] = expected_etag
+            updated = request.execute()
         except Exception as exc:
+            if expected_etag and _http_status(exc) == 412:
+                raise EventVersionChanged("HTTP 412") from exc
             raise _classify(exc, f"patch_event {event_id}") from exc
         return payload_to_event(updated)
 

@@ -289,11 +289,10 @@ Item {
                                 page.session.start(title)
                                 page.revealTimer()
                             }
-                            onTagClicked: name => {
-                                searchVm.clearFilters()
-                                searchVm.setQuery("")
-                                searchVm.setTagFilters([name])
-                                searchVm.openSearch()
+                            onTagClicked: name => searchVm.openForTag(name)
+                            onTagsRequested: uid => {
+                                page.focusReturnItem = card
+                                editorDialog.openForTags(uid)
                             }
                             onEditRequested: uid => {
                                 page.focusReturnItem = card
@@ -319,6 +318,8 @@ Item {
                     visible: page.inspecting
                     task: page.selTask
                     busy: todayVm.busy
+                    onTagsRequested: uid => editorDialog.openForTags(uid)
+                    onTrackOverdueRequested: (uid, value) => todayVm.setTrackOverdue(uid, value)
                     snoozeActions: page.selTask ? todayVm.snoozeActionsFor(page.selTask.uid) : []
                     taskPresets: page.selTask ? todayVm.taskPresetsFor(page.selTask.uid) : []
                     onEditRequested: uid => editorDialog.openForEdit(uid)
@@ -451,6 +452,8 @@ Item {
             taskPresets: page.selTask ? todayVm.taskPresetsFor(page.selTask.uid) : []
             elevationOpacity: 0
             borderWidth: 0
+            onTagsRequested: uid => { inspectorDrawer.close(); editorDialog.openForTags(uid) }
+            onTrackOverdueRequested: (uid, value) => todayVm.setTrackOverdue(uid, value)
             onEditRequested: uid => { inspectorDrawer.close(); editorDialog.openForEdit(uid) }
             onToggleRequested: uid => todayVm.toggleCompleted(uid)
             onDeleteRequested: uid => { inspectorDrawer.close(); confirmDeleteDialog.openFor(uid) }

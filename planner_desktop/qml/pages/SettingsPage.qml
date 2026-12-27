@@ -109,6 +109,13 @@ SettingsLayout {
             vm: typeof prefsVm !== "undefined" ? prefsVm : null
         }
 
+        BackupPanel {
+            objectName: "settingsBackupPanel"
+            vm: typeof backupVm !== "undefined" ? backupVm : null
+            visible: page.section === SettingsLayout.Data && !!vm && !!vm.folder
+            Layout.fillWidth: true
+        }
+
         SettingRow {
             visible: page.section === SettingsLayout.Data
             name: "Режим приложения"
@@ -218,7 +225,9 @@ SettingsLayout {
                                 spacing: Theme.spacingSm
                                 AppTextField {
                                     id: tagNameField
+                                    objectName: "settingsTagName_" + tagRow.modelData.id
                                     Layout.fillWidth: true
+                                    onTextEdited: settingsVm.clearTagError()
                                     text: tagRow.modelData.name
                                     onAccepted: if (text.trim() && text !== tagRow.modelData.name)
                                                     settingsVm.renameTag(tagRow.modelData.id, text)
@@ -255,7 +264,7 @@ SettingsLayout {
 
                 Label {
                     visible: settingsVm.tagCount === 0
-                    text: "Теги помогают находить задачи одного проекта."
+                    text: "Добавьте свои теги, например «Работа», «Звонки» или «Жду ответа»."
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
                     color: Theme.textMuted

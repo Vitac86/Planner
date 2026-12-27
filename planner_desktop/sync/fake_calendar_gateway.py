@@ -46,6 +46,8 @@ from planner_desktop.sync.calendar_series_mapper import (
 from planner_desktop.sync.sync_types import (
     EVENT_STATUS_CANCELLED,
     CalendarEvent,
+    EventAlreadyExists,
+    EventVersionChanged,
     RemoteMasterConflictError,
     RemoteOccurrenceConflictError,
     RemoteChangeBatch,
@@ -165,8 +167,12 @@ class FakeCalendarGateway:
         self.write_call_count += 1
         self._maybe_fail()
         stored = replace(event)
-        stored.id = f"evt-{self._next_id}"
-        self._next_id += 1
+        if event.id and not event.etag and "plannerInsert" in event.private_extended_properties:
+            if event.id in self._events:
+                raise EventAlreadyExists("HTTP 409")
+        else:
+            stored.id = f"evt-{self._next_id}"
+            self._next_id += 1
         stored.etag = '"1"'
         stored.updated_at = self._tick()
         self._events[stored.id] = stored
@@ -177,7 +183,9 @@ class FakeCalendarGateway:
         self._record_change(stored)
         return replace(stored)
 
-    def patch_event(self, event_id: str, patch: Mapping[str, Any]) -> CalendarEvent:
+    def patch_event(
+        self, event_id: str, patch: Mapping[str, Any], *, expected_etag: Optional[str] = None,
+    ) -> CalendarEvent:
         self.write_call_count += 1
         self._maybe_fail()
         event = self._events.get(event_id)
@@ -185,6 +193,8 @@ class FakeCalendarGateway:
             raise TerminalGatewayError(f"Событие {event_id} не существует (404).")
         if event.is_cancelled:
             raise TerminalGatewayError(f"Событие {event_id} отменено (410).")
+        if expected_etag and expected_etag != event.etag:
+            raise EventVersionChanged("HTTP 412")
         unknown = set(patch) - set(_PATCHABLE_FIELDS)
         if unknown:
             raise TerminalGatewayError(f"Непатчабельные поля: {sorted(unknown)} (400).")

@@ -75,6 +75,7 @@ class HistoryEntry:
     #: История НИКОГДА не порождает будущие экземпляры: журнал строится
     #: только из уже существующих выполненных строк.
     is_series: bool = False
+    tags: tuple[str, ...] = ()
 
 
 @dataclass
@@ -104,7 +105,8 @@ class HistoryService:
 
     def _task_entries(self, since: Optional[date]) -> List[HistoryEntry]:
         entries: List[HistoryEntry] = []
-        for task in self._tasks.list_all():
+        candidates = getattr(self._tasks, "completed_candidates", None)
+        for task in (candidates(since) if candidates else self._tasks.list_all()):
             if not task.completed or task.is_deleted:
                 continue
             stamp = task.completed_at or task.updated_at
@@ -124,6 +126,7 @@ class HistoryService:
                 is_daily=False,
                 can_reopen=True,
                 is_series=task.series_uid is not None,
+                tags=task.tags,
             ))
         return entries
 

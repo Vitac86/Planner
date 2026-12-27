@@ -115,6 +115,13 @@ class FakeTaskRepository:
             task.google_calendar_original_start = current.google_calendar_original_start
         return self.update(task)
 
+    def set_track_overdue(self, uid: str, enabled: bool) -> bool:
+        task = self.get_by_uid(uid)
+        if task is None or task.is_deleted:
+            return False
+        task.track_overdue = enabled
+        return True
+
     def update_local_fields(
         self, uid: str, *, priority: Optional[int] = None,
         completed: Optional[bool] = None,
@@ -160,7 +167,9 @@ class FakeTaskRepository:
         task.google_calendar_etag = etag
         return True
 
-    def apply_calendar_update(self, task: Task, expected: Task) -> bool:
+    def apply_calendar_update(
+        self, task: Task, expected: Task, *, for_operation: Optional[int] = None,
+    ) -> bool:
         current = self.get_by_uid(expected.uid)
         if (current is None or current.updated_at != expected.updated_at
                 or current.google_calendar_event_id != expected.google_calendar_event_id

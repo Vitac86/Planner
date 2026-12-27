@@ -102,6 +102,7 @@ class CalendarViewModel(TaskActionsViewModel):
     dailyMutated = Signal()
     displayModeChanged = Signal()
     gridChanged = Signal()
+    clockChanged = Signal()
     gridConfigChanged = Signal()
     editEventRequested = Signal(str)
     interactionChanged = Signal()
@@ -119,6 +120,11 @@ class CalendarViewModel(TaskActionsViewModel):
             service = DesktopTaskService(repository or FakeTaskRepository())
         super().__init__(service, parent, **kwargs)
         self._repository = self._service.repository
+        self._week_key = None
+        self._week_tasks = []
+        self._undated_key = None
+        self._undated_tasks = []
+        self.gridChanged.connect(self.clockChanged.emit)
         self._daily = daily_service or DailyTaskService(InMemoryDailyTaskRepository())
         self._preferences = preferences
         self._filter = preferences.calendarFilter if preferences else FILTER_ALL
@@ -244,12 +250,14 @@ class CalendarViewModel(TaskActionsViewModel):
     @Property("QVariantList", notify=gridChanged)
     def undatedTasks(self) -> List[Dict[str, Any]]:
         pending = self._service.pending_task_uids()
-        tasks = [
-            task for task in self._repository.list_undated()
-            if not task.completed and not task.is_deleted
-        ]
-        tasks.sort(key=lambda task: (-task.priority, task.updated_at, task.uid))
-        return [task_to_row(task, pending) for task in tasks]
+        token = self._change_token()
+        if token is None or token != self._undated_key:
+            tasks = [task for task in self._repository.list_undated()
+                     if not task.completed and not task.is_deleted]
+            tasks.sort(key=lambda task: (-task.priority, task.updated_at, task.uid))
+            self._undated_tasks = tasks
+            self._undated_key = token
+        return [task_to_row(task, pending) for task in self._undated_tasks]
 
     @Property(int, notify=gridChanged)
     def undatedTaskCount(self) -> int:
@@ -385,9 +393,21 @@ class CalendarViewModel(TaskActionsViewModel):
     def visibleEndHour(self) -> int:
         return self._grid_config.visible_end_hour
 
-    def _layout(self) -> CalendarLayout:
-        return layout_calendar_events(
-            self._repository.all(), self._visible_dates(), self._grid_config)
+    def _change_token(self):
+        version = getattr(self._repository, "change_token", None)
+        return version() if version else None
+
+    def _calendar_tasks(self) -> List[Task]:
+        # One immutable input set for day badges, inspector, and event blocks.
+        # Keep the full week even in day mode for keyboard navigation.
+        candidates = getattr(self._repository, "calendar_candidates", None)
+        if not candidates:
+            return self._repository.all()
+        key = self._week_start, self._change_token()
+        if key != self._week_key or key[1] is None:
+            self._week_tasks = candidates(self._week_start, self._week_start + timedelta(days=7))
+            self._week_key = key
+        return self._week_tasks
 
     def _sync_sets(self) -> tuple[set[str], set[str]]:
         pending = self._service.pending_task_uids()
@@ -434,8 +454,9 @@ class CalendarViewModel(TaskActionsViewModel):
         return row
 
     def _grid_rows(self) -> List[Dict[str, Any]]:
-        layout = self._layout()
-        tasks = {task.uid: task for task in self._repository.all()}
+        snapshot = self._calendar_tasks()
+        layout = layout_calendar_events(snapshot, self._visible_dates(), self._grid_config)
+        tasks = {task.uid: task for task in snapshot}
         pending, dead = self._sync_sets()
         today = self._now().date()
         selected = self._selected_day()
@@ -477,7 +498,7 @@ class CalendarViewModel(TaskActionsViewModel):
             for row in self._grid_rows()
         ]
 
-    @Property("QVariantMap", notify=gridChanged)
+    @Property("QVariantMap", notify=clockChanged)
     def currentTimeIndicator(self) -> Dict[str, Any]:
         now = self._now()
         dates = self._visible_dates()
@@ -1202,7 +1223,7 @@ class CalendarViewModel(TaskActionsViewModel):
     @Slot()
     def refreshCurrentTime(self) -> None:
         """Refresh only clock-derived grid data; never scrolls or syncs."""
-        self.gridChanged.emit()
+        self.clockChanged.emit()
 
     @Slot()
     def refresh(self) -> None:
@@ -1283,7 +1304,7 @@ class CalendarViewModel(TaskActionsViewModel):
 
     def _tasks_for(self, day: date) -> List[Task]:
         tasks = [
-            task for task in self._repository.all()
+            task for task in self._calendar_tasks()
             if self._task_occurs_on(task, day)
         ]
         tasks.sort(key=lambda task: (

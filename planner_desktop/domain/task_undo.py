@@ -45,6 +45,7 @@ def prepare_task_undo(current: Task | None, expected: Task, previous: Task | Non
         raise ValueError("Не совпадает задача для отмены.")
     target = deepcopy(previous if previous is not None else current)
     target.id, target.uid = current.id, current.uid
+    target.track_overdue = current.track_overdue
     if previous is None:
         target.mark_deleted()
     for name in GOOGLE_LINK_FIELDS:

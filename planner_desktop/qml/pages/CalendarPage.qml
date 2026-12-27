@@ -118,6 +118,12 @@ Item {
             inspectorDrawer.close()
     }
 
+    function editTags(uid) {
+        if (inspectorDrawer.visible)
+            inspectorDrawer.close()
+        editorDialog.openForTags(uid)
+    }
+
     function editEvent(uid) {
         if (inspectorDrawer.visible)
             inspectorDrawer.close()
@@ -569,10 +575,8 @@ Item {
                                     onSelectionRequested: (uid, ctrl, shift) => page.selectTask(uid, ctrl, shift)
                                     onToggled: uid => calendarVm.toggleCompleted(uid)
                                     onDuplicateRequested: uid => calendarVm.duplicateTask(uid)
-                                    onTagClicked: name => {
-                                        searchVm.toggleTagFilter(name)
-                                        searchVm.openSearch()
-                                    }
+                                    onTagClicked: name => searchVm.openForTag(name)
+                                    onTagsRequested: uid => page.editTags(uid)
                                     onEditRequested: uid => page.editEvent(uid)
                                     onDeleteRequested: uid => confirmDeleteDialog.openFor(uid)
                                     onSnoozeRequested: (uid, anchor) => snoozeMenu.openFor(uid, anchor)
@@ -688,7 +692,9 @@ Item {
                                  ? calendarVm.taskPresetsFor(page.selTask.uid) : []
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    onTagsRequested: uid => page.editTags(uid)
                     onEditRequested: uid => page.editEvent(uid)
+                    onTrackOverdueRequested: (uid, value) => calendarVm.setTrackOverdue(uid, value)
                     onToggleRequested: uid => calendarVm.toggleCompleted(uid)
                     onDeleteRequested: uid => confirmDeleteDialog.openFor(uid)
                     onDuplicateRequested: uid => calendarVm.duplicateTask(uid)
@@ -832,7 +838,9 @@ Item {
                          ? calendarVm.taskPresetsFor(page.selTask.uid) : []
             elevationOpacity: 0
             borderWidth: 0
+            onTagsRequested: uid => page.editTags(uid)
             onEditRequested: uid => page.editEvent(uid)
+            onTrackOverdueRequested: (uid, value) => calendarVm.setTrackOverdue(uid, value)
             onToggleRequested: uid => calendarVm.toggleCompleted(uid)
             onDeleteRequested: uid => {
                 inspectorDrawer.close()

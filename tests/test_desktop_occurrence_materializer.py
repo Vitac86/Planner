@@ -53,6 +53,21 @@ def test_materializer_rejects_invalid_and_caps_large_ranges():
     assert (end - start).days == MAX_RANGE_DAYS
 
 
+def test_jump_over_yearly_occurrence_does_not_cache_the_unvisited_gap():
+    tasks = FakeTaskRepository(seed=False)
+    recurrence = RecurrenceService(InMemorySeriesRepository(), tasks)
+    assert recurrence.create_series(TaskSeries(
+        title="Annual meeting",
+        schedule=SeriesSchedule(date(2027, 2, 1), True, timezone_name="UTC"),
+        rule=RecurrenceRule(RecurrenceFrequency.YEARLY, yearly_month=2, yearly_day=1),
+    )).ok
+    materializer = OccurrenceMaterializer(recurrence)
+    for day in (date(2026, 12, 28), date(2027, 4, 1)):
+        assert materializer.ensure_day(day).created == 0
+    assert materializer.ensure_day(date(2027, 2, 1)).created == 1
+    assert [t.start.date() for t in tasks.list_all()] == [date(2027, 2, 1)]
+
+
 def test_concurrent_requests_share_one_materialization_call():
     class SlowStub:
         def __init__(self):

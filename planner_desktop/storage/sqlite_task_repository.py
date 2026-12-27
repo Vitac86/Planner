@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from itertools import groupby
 from pathlib import Path
 from typing import List, Optional, Union
@@ -62,6 +62,7 @@ def _row_to_task(row: sqlite3.Row, tags=()) -> Task:
         is_series_exception=bool(row["is_series_exception"]),
         updated_at=_text_to_dt(row["updated_at"]) or utc_now(),
         deleted_at=_text_to_dt(row["deleted_at"]),
+        track_overdue=bool(row["track_overdue"]),
     )
 
 
@@ -103,8 +104,8 @@ class SQLiteTaskRepository:
                 google_calendar_event_id, google_calendar_etag,
                 google_calendar_recurring_event_id, google_calendar_original_start,
                 series_uid, occurrence_key, series_revision, is_series_exception,
-                updated_at, deleted_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                updated_at, deleted_at, track_overdue
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                 task.id,
@@ -128,6 +129,7 @@ class SQLiteTaskRepository:
                 int(task.is_series_exception),
                 _dt_to_text(task.updated_at),
                 _dt_to_text(task.deleted_at),
+                int(task.track_overdue),
                 ),
             )
             for tag_name in task.tags:
@@ -149,6 +151,15 @@ class SQLiteTaskRepository:
         if task.id is None:
             task.id = cursor.lastrowid
         return task
+
+    def set_track_overdue(self, uid: str, enabled: bool) -> bool:
+        """Local presentation preference. Do not change the Calendar revision."""
+        with self._connection:
+            cursor = self._connection.execute(
+                "UPDATE tasks SET track_overdue = ? WHERE uid = ? AND deleted_at IS NULL",
+                (int(enabled), uid),
+            )
+            return cursor.rowcount > 0
 
     def update(self, task: Task) -> Task:
         """Перезаписывает задачу целиком и обновляет updated_at."""
@@ -358,7 +369,9 @@ class SQLiteTaskRepository:
             )
         return cursor.rowcount > 0
 
-    def apply_calendar_update(self, task: Task, expected: Task) -> bool:
+    def apply_calendar_update(
+        self, task: Task, expected: Task, *, for_operation: Optional[int] = None,
+    ) -> bool:
         """Apply pull only if the observed local version is still unchanged.
 
         The condition and write are one SQLite statement, including the queue
@@ -375,9 +388,14 @@ class SQLiteTaskRepository:
                     google_calendar_original_start = ?, updated_at = ?, deleted_at = ?
                 WHERE uid = ? AND updated_at = ?
                     AND google_calendar_event_id IS ? AND google_calendar_etag IS ?
-                    AND NOT EXISTS (
-                        SELECT 1 FROM desktop_pending_calendar_ops
-                        WHERE task_uid = tasks.uid
+                    AND (
+                        (? IS NULL AND NOT EXISTS (
+                            SELECT 1 FROM desktop_pending_calendar_ops WHERE task_uid = tasks.uid
+                        )) OR EXISTS (
+                            SELECT 1 FROM desktop_pending_calendar_ops
+                            WHERE id = ? AND task_uid = tasks.uid AND status = 'pending'
+                                AND op IN ('update', 'create')
+                        )
                     )
                 """,
                 (
@@ -389,6 +407,7 @@ class SQLiteTaskRepository:
                     _dt_to_text(utc_now()), _dt_to_text(task.deleted_at),
                     expected.uid, _dt_to_text(expected.updated_at),
                     expected.google_calendar_event_id, expected.google_calendar_etag,
+                    for_operation, for_operation,
                 ),
             )
         return cursor.rowcount > 0
@@ -436,17 +455,51 @@ class SQLiteTaskRepository:
     # ---- списки (тумбстоуны скрыты) ------------------------------------------
 
     def list_all(self) -> List[Task]:
+        return self._read_tasks("1")
+
+    def change_token(self) -> tuple[int, int]:
+        # Cover writes from the GUI connection AND separate tag/sync connections.
+        return (self._connection.total_changes,
+                self._connection.execute("PRAGMA data_version").fetchone()[0])
+
+    def calendar_candidates(self, first: date, until: date) -> List[Task]:
+        # ISO wall time, with an exclusive upper bound. Keep open-ended
+        # intervals for the domain layer to apply its fallback duration.
+        return self._read_tasks(
+            'tasks.start < ? AND (tasks.start >= ? OR tasks."end" >= ? '
+            'OR tasks."end" IS NULL OR tasks."end" <= tasks.start)',
+            (until.isoformat(), first.isoformat(), first.isoformat()),
+        )
+
+    def agenda_candidates(self, day: date) -> List[Task]:
+        return self._read_tasks(
+            'tasks.start IS NULL OR (tasks.start < ? AND (tasks.completed = 0 '
+            'OR tasks.start >= ? OR tasks."end" >= ? OR tasks."end" IS NULL))',
+            ((day + timedelta(days=2)).isoformat(), day.isoformat(), day.isoformat()),
+        )
+
+    def completed_candidates(self, since: Optional[date]) -> List[Task]:
+        if since is None:
+            return self._read_tasks("tasks.completed = 1")
+        # Completion instants can be stored with an offset. Use a conservative
+        # boundary, then test local calendar dates in HistoryService.
+        return self._read_tasks(
+            "tasks.completed = 1 AND COALESCE(tasks.completed_at, tasks.updated_at) >= ?",
+            ((since - timedelta(days=2)).isoformat(),),
+        )
+
+    def _read_tasks(self, condition: str, parameters: tuple = ()) -> List[Task]:
         # Read one consistent snapshot, without one tag lookup per task
         # each time the agenda, search or week grid refreshes.
         rows = self._connection.execute(
-            """
+            f"""
             SELECT tasks.*, tags.name AS tag_name
             FROM tasks
             LEFT JOIN task_tags ON task_tags.task_uid = tasks.uid
             LEFT JOIN tags ON tags.id = task_tags.tag_id
-            WHERE tasks.deleted_at IS NULL
+            WHERE tasks.deleted_at IS NULL AND ({condition})
             ORDER BY tasks.id, tags.normalized_name, tags.id
-            """
+            """, parameters
         )
         result = []
         for _, group in groupby(rows, key=lambda row: row["id"]):
@@ -478,7 +531,7 @@ class SQLiteTaskRepository:
         ]
 
     def list_undated(self) -> List[Task]:
-        return [t for t in self.list_all() if t.start is None]
+        return self._read_tasks("tasks.start IS NULL")
 
     # ---- локальные серии (Phase 3.2A) -----------------------------------------
 

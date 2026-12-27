@@ -23,7 +23,13 @@
      политике (ниже);
    - cancelled -> тумбстоун локальной задачи.
 
-Конфликтная политика (детерминированная, фаза 1):
+Для обычных событий идентификатор резервируется в SQLite перед первым
+запросом. После потери ответа проверяем возвращённое событие по идентификатору
+и приватной метке. Изменения отправляются с If-Match. Если версия разошлась,
+сопоставляем название, описание и весь интервал с последней общей версией.
+Независимые поля объединяются автоматически, конфликтующие требуют выбора.
+
+Политика при чтении изменений:
 
 1. Если у задачи есть pending/terminal-операция в очереди — remote её НЕ трогает:
    локальная правка ещё не допушена, перезапись потеряла бы её.
@@ -71,10 +77,12 @@ from planner_desktop.domain.series_calendar_link import (
 )
 from planner_desktop.domain.task import Task
 from planner_desktop.domain.task import utc_now
-from planner_desktop.sync import calendar_mapper
+from planner_desktop.sync import calendar_mapper, ordinary_events
 from planner_desktop.sync.sync_types import (
     CalendarEvent,
     CalendarPullStats,
+    EventAlreadyExists,
+    EventVersionChanged,
     OpKind,
     PendingOp,
     RetryableGatewayError,
@@ -253,10 +261,45 @@ class CalendarSyncEngine:
 
         previous_event_id = task.google_calendar_event_id
         if previous_event_id is None:
-            remote = self._gateway.insert_event(calendar_mapper.task_to_event(task))
-        else:
+            outgoing = calendar_mapper.task_to_event(task)
+            reservation = self._store.reserve_event(op, ordinary_events.fields(outgoing))
+            if not reservation:
+                return
+            outgoing.id = reservation["id"]
+            outgoing.private_extended_properties = {
+                "plannerTaskUid": task.uid, "plannerInsert": reservation["token"],
+            }
+            try:
+                remote = self._gateway.insert_event(outgoing)
+            except EventAlreadyExists:
+                existing = self._gateway.get_event(outgoing.id)
+                if not existing:
+                    raise RetryableGatewayError("Созданное событие ещё не доступно для проверки.")
+                if not self._matches_insert(existing, task.uid, reservation):
+                    raise TerminalGatewayError("HTTP 409. Идентификатор события уже занят.")
+                remote = self._merge_event(op, task, existing, reservation["original"])
+            if not self._matches_insert(remote, task.uid, reservation):
+                raise TerminalGatewayError("HTTP 409. Не удалось подтвердить создание события.")
+        elif task.google_calendar_recurring_event_id:
+            # Recurring instances have a different contract, including their
+            # own time-edit flow. Ordinary three-way reconciliation excludes them.
             patch = calendar_mapper.task_to_event_patch(task)
             remote = self._gateway.patch_event(previous_event_id, patch)
+        else:
+            remote = self._patch_ordinary(op, task)
+
+        # A three-way merge can include a phone edit. Copy those values into
+        # Planner atomically, only if this exact version is still pending.
+        if (remote.is_ordinary_event
+                and ordinary_events.fields(remote) != ordinary_events.fields(
+                    calendar_mapper.task_to_event(task))):
+            updated = calendar_mapper.apply_event_to_task(remote, replace(task))
+            if not self._repository.apply_calendar_update(updated, task, for_operation=op.id):
+                raise RetryableGatewayError("Задача изменилась во время объединения версий.")
+            self._remember_event(remote)
+            if previous_event_id is None:
+                self._store.clear_reservation(task.uid, remote.id)
+            return
 
         merged = self._repository.update_calendar_metadata(
             task.uid, remote.id, remote.etag, previous_event_id,
@@ -266,8 +309,13 @@ class CalendarSyncEngine:
             # A create may finish after unschedule/delete. Its event still
             # exists remotely; persist cleanup instead of resurrecting a task.
             if previous_event_id is None:
-                self._store.enqueue_event_cleanup(task.uid, remote.id)
+                if current is None or current.google_calendar_event_id != remote.id:
+                    self._store.enqueue_event_cleanup(task.uid, remote.id)
+                self._store.clear_reservation(task.uid, remote.id)
             return
+        self._remember_event(remote)
+        if previous_event_id is None:
+            self._store.clear_reservation(task.uid, remote.id)
         if current.is_deleted:
             self._store.enqueue_delete(task.uid, payload={"event_id": remote.id})
         elif current.start is None:
@@ -276,6 +324,100 @@ class CalendarSyncEngine:
             # This also covers the short gap between a local repository write
             # and its queue write. Acknowledge only the old operation below.
             record_local_update(self._store, current)
+
+    def _remember_event(self, event: CalendarEvent) -> None:
+        if (not event.is_ordinary_event or not event.id or not event.etag
+                or event.is_cancelled or event.start is None or event.end is None):
+            return
+        self._store.set_state(
+            "ordinary_base:" + event.id,
+            json.dumps({"etag": event.etag, "fields": ordinary_events.fields(event)},
+                       ensure_ascii=False),
+        )
+
+    @staticmethod
+    def _matches_insert(event: CalendarEvent, uid: str, reservation: dict) -> bool:
+        private = event.private_extended_properties
+        return bool(event.is_ordinary_event and not event.is_cancelled and event.etag
+                    and event.id == reservation.get("id")
+                    and private.get("plannerTaskUid") == uid
+                    and private.get("plannerInsert") == reservation.get("token"))
+
+    def _pending_insert_echo(self, event: CalendarEvent) -> bool:
+        """Don't import our own POST as a second task while its reply is missing."""
+        uid = event.private_extended_properties.get("plannerTaskUid")
+        if not uid or event.is_cancelled:
+            return False
+        reservation = json.loads(self._store.get_state("ordinary_insert:" + uid) or "{}")
+        if not self._matches_insert(event, uid, reservation):
+            return False
+        pending = [row for row in self._store.snapshot_task_ops(uid)
+                   if row["op"] == OpKind.CREATE.value]
+        current = self._repository.get_by_uid(uid)
+        if current and current.is_scheduled and not current.is_deleted:
+            # Accept an unmodified echo as the lost acknowledgement. Binding
+            # immediately also makes a subsequent local delete target this ID.
+            # Otherwise reconcile on retry, using the ID and a fresh GET.
+            if (not pending or current.google_calendar_event_id is not None
+                    or ordinary_events.fields(event) != reservation["original"]):
+                return True
+            if self._repository.update_calendar_metadata(uid, event.id, event.etag, None):
+                self._remember_event(event)
+                self._store.clear_reservation(uid, event.id)
+                if ordinary_events.fields(calendar_mapper.task_to_event(current)) == reservation["original"]:
+                    self._store.remove_op(pending[0]["id"])
+                return True
+            current = self._repository.get_by_uid(uid)
+            if current and current.is_scheduled and not current.is_deleted:
+                return True
+        # User cancelled the create while it was in flight. Never clean up
+        # an event somebody has already changed since the lost POST.
+        if ordinary_events.fields(event) != reservation["original"]:
+            return False
+        self._store.enqueue_event_cleanup(uid, event.id)
+        self._store.clear_reservation(uid, event.id)
+        return True
+
+    def _patch_ordinary(self, op: PendingOp, task: Task) -> CalendarEvent:
+        event_id = task.google_calendar_event_id
+        saved = json.loads(self._store.get_state("ordinary_base:" + event_id) or "{}")
+        base = saved.get("fields", {}) if saved.get("etag") == task.google_calendar_etag else {}
+        desired = ordinary_events.fields(calendar_mapper.task_to_event(task))
+        changes = ordinary_events.patch(ordinary_events.changed(base, desired))
+        # An older local database may have only the ETag. It is still safe to
+        # write conditionally, but not to guess the winner after a conflict.
+        etag = task.google_calendar_etag
+        if etag and changes:
+            try:
+                return self._gateway.patch_event(event_id, changes, expected_etag=etag)
+            except EventVersionChanged:
+                pass
+        current = self._gateway.get_event(event_id)
+        if not current or current.id != event_id or current.is_cancelled:
+            raise TerminalGatewayError("HTTP 410. Связанное событие удалено.")
+        return self._merge_event(op, task, current, base)
+
+    def _merge_event(self, op: PendingOp, task: Task,
+                     current: CalendarEvent, base: dict) -> CalendarEvent:
+        if not current.etag or not current.is_ordinary_event:
+            raise TerminalGatewayError("HTTP 412. Изменился тип события или нет версии Google.")
+        changes, review = ordinary_events.reconcile(
+            base, ordinary_events.fields(calendar_mapper.task_to_event(task)), current,
+            json.loads(op.payload_json or "{}"),
+        )
+        if review:
+            self._store.record_event_conflict(op.id, review)
+            raise EventVersionChanged("HTTP 412. Конфликт изменений в Planner и Google Calendar.")
+        if not changes:
+            return current
+        if not self._store.is_pending_op(op.id):
+            raise RetryableGatewayError("Операция устарела.")
+        try:
+            return self._gateway.patch_event(current.id, changes, expected_etag=current.etag)
+        except EventVersionChanged as exc:
+            # The event changed even between GET and PATCH. Start with a
+            # fresh read next cycle, never fall back to an unconditional write.
+            raise RetryableGatewayError("Событие снова изменилось. Нужна повторная сверка.") from exc
 
     def _push_delete(self, op: PendingOp, task: Optional[Task]) -> None:
         # The explicit target belongs to this operation. A task may already
@@ -315,9 +457,11 @@ class CalendarSyncEngine:
         task = replace(stored) if stored is not None else None
 
         if task is None:
-            if event.is_cancelled or self._store.has_event_delete(event.id):
+            if (event.is_cancelled or self._store.has_event_delete(event.id)
+                    or self._pending_insert_echo(event)):
                 return  # detached events awaiting cleanup must not reappear
             self._repository.add(calendar_mapper.event_to_new_task(event))
+            self._remember_event(event)
             return
 
         if self._store.has_unsynced_op(task.uid):
@@ -345,7 +489,8 @@ class CalendarSyncEngine:
             return
         if event.updated_at > task.updated_at:
             updated = calendar_mapper.apply_event_to_task(event, replace(task))
-            self._repository.apply_calendar_update(updated, task)
+            if self._repository.apply_calendar_update(updated, task):
+                self._remember_event(event)
         else:
             # Локальная новее: не затираем, а пушим её в календарь.
             record_local_update(self._store, task)

@@ -18,6 +18,35 @@ _FIELDS = {
     "rulePreset", "ruleCustomVisible", "expanded", "calendarChecked", "allDay",
 }
 
+# A schedule and a recurrence rule are each one user choice. Mixing the
+# date from one edit with the time from another can create a third appointment.
+_GROUPS = (
+    ("Название", ("title",)),
+    ("Заметки", ("notes",)),
+    ("Приоритет", ("priority",)),
+    ("Расписание", ("mode", "dateText", "timeText", "durationText")),
+    ("Выполнение", ("completed",)),
+    ("Теги", ("tagIds",)),
+    ("Повторение", ("rule", "rulePreset", "ruleCustomVisible")),
+)
+
+
+def _value(record, keys):
+    key = keys[0]
+    if key == "tagIds":
+        # Renaming a tag can reorder the same set of IDs.
+        return sorted(record.get(key) or [])
+    if key == "mode":
+        mode = record.get(key)
+        count = {"none": 1, "allday": 2}.get(mode, len(keys))
+        return tuple(record.get(k) for k in keys[:count])
+    # The rule preset and panel expansion are presentation details.
+    return record.get(key)
+
+
+def _subset(record, keys):
+    return {k: record[k] for k in keys if k in record}
+
 
 class DraftsViewModel(QObject):
     stateChanged = Signal()
@@ -51,6 +80,43 @@ class DraftsViewModel(QObject):
         self._timer.start()
         return False
 
+    @Slot("QVariantMap", "QVariantMap", result="QVariantMap")
+    def editorPatch(self, base: dict, fields: dict) -> dict:
+        """Keep the original value of each changed field, never a stale full form."""
+        changes, originals = {}, {}
+        for _, keys in _GROUPS:
+            key = keys[0]
+            if key not in fields or (key == "rule" and not fields.get("recurring")):
+                continue
+            if key in base and _value(fields, keys) == _value(base, keys):
+                continue
+            changes.update(_subset(fields, keys))
+            originals.update(_subset(base, keys))
+        return {**changes, "_base": originals} if changes else {}
+
+    @Slot("QVariantMap", "QVariantMap", result="QVariantMap")
+    def mergeEditorPatch(self, patch: dict, current: dict) -> dict:
+        """Rebase non-conflicting fields. Old drafts have no trusted baseline."""
+        original = patch.get("_base")
+        if not isinstance(original, dict):
+            original = {}
+        changes, base, conflicts = {}, dict(current), []
+        for label, keys in _GROUPS:
+            key = keys[0]
+            if key not in patch or (key == "rule" and not current.get("recurring")):
+                continue
+            if _value(current, keys) == _value(patch, keys):
+                continue
+            changes.update(_subset(patch, keys))
+            if key in original and _value(original, keys) == _value(current, keys):
+                continue
+            conflicts.append({"key": key, "label": label, "latest": _subset(current, keys)})
+            # While unresolved the old value is no longer a valid baseline.
+            # Even typing it back should not override the newer value.
+            for k in keys:
+                base.pop(k, None)
+        return {"fields": changes, "base": base, "conflicts": conflicts}
+
     @Slot(str, str, result="QVariantMap")
     def loadDraft(self, context: str, uid: str) -> dict:
         if not self._valid_context(context, uid):
@@ -58,8 +124,8 @@ class DraftsViewModel(QObject):
         try:
             if not self._task_is_available(context, uid):
                 return {}
-            return {key: value for key, value in self._store.load(context, uid).items()
-                    if key in _FIELDS}
+            allowed = _FIELDS | {"_base"} if context in _EDIT_CONTEXTS else _FIELDS
+            return _subset(self._store.load(context, uid), allowed)
         except Exception:
             logger.exception("Could not load form draft")
             return {}
@@ -71,9 +137,13 @@ class DraftsViewModel(QObject):
         try:
             if not self._task_is_available(context, uid):
                 return
-            clean = {key: value for key, value in dict(payload).items()
-                     if key in _FIELDS}
-            self._store.save(context, uid, clean)
+            clean = _subset(payload, _FIELDS)
+            if context in _EDIT_CONTEXTS and isinstance(payload.get("_base"), dict):
+                clean["_base"] = _subset(payload["_base"], _FIELDS)
+            if clean:
+                self._store.save(context, uid, clean)
+            else:
+                self._store.discard(context, uid)
             self._timer.start()
         except Exception:
             logger.exception("Could not stage form draft")

@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import Property, Signal, Slot
 
+from planner_desktop.domain.tags import normalized_tag_name
 from planner_desktop.domain.task_search import (
     KIND_ALL,
     KIND_GOOGLE_SERIES,
@@ -47,6 +48,7 @@ class SearchViewModel(TaskActionsViewModel):
         self._filters = SearchFilters()
         self._matches: List[SearchMatch] = []
         self._open = False
+        self._dirty = False
         self._recompute(emit=False)
 
     def _emit_data_changed(self) -> None:
@@ -56,6 +58,7 @@ class SearchViewModel(TaskActionsViewModel):
         return [match.task.uid for match in self._matches]
 
     def _recompute(self, *, emit: bool) -> None:
+        self._dirty = False
         selected = self._selected_uid
         self._matches = self._search.search(
             self._query, self._filters, now=self._now()
@@ -124,6 +127,10 @@ class SearchViewModel(TaskActionsViewModel):
             return []  # пустой запрос — серии не дублируют список задач
         rows: List[Dict[str, Any]] = []
         for series in recurrence.list_series():
+            if self._filters.tags and not set(self._filters.tags).issubset(
+                normalized_tag_name(tag) for tag in series.tags
+            ):
+                continue
             if text_matches_query(
                 self._query, series.title, series.notes, series.tags
             ):
@@ -156,7 +163,10 @@ class SearchViewModel(TaskActionsViewModel):
 
     @Property("QVariantList", notify=filtersChanged)
     def tagFilters(self) -> List[str]:
-        return list(self._filters.tags)
+        if not self._filters.tags:
+            return []
+        names = {normalized_tag_name(tag["name"]): tag["name"] for tag in self.availableTags}
+        return [names.get(key, key) for key in self._filters.tags]
 
     @Property(int, notify=filtersChanged)
     def activeFilterCount(self) -> int:
@@ -164,10 +174,25 @@ class SearchViewModel(TaskActionsViewModel):
 
     @Slot()
     def openSearch(self) -> None:
+        if self._dirty:
+            self.refresh()
+        elif not self._open:
+            # A query change can recompute matches without notifying the tag picker.
+            self.selectedTaskChanged.emit()
         if not self._open:
             self._open = True
             self.openChanged.emit()
         self.focusSearchRequested.emit()
+
+    @Slot(str)
+    def openForTag(self, name: str) -> None:
+        self._filters = SearchFilters(tags=(name,))
+        self.filtersChanged.emit()
+        if self._query:
+            self._query = ""
+            self.queryChanged.emit()
+        self._dirty = True
+        self.openSearch()
 
     @Slot()
     def closeSearch(self) -> None:
@@ -198,14 +223,21 @@ class SearchViewModel(TaskActionsViewModel):
             replace(self._filters, priority=None if value < 0 else int(value))
         )
 
+    @Slot(str, str)
+    def onTagRenamed(self, old_name: str, new_name: str) -> None:
+        key = normalized_tag_name(old_name)
+        if key in self._filters.tags:
+            names = tuple(new_name if name == key else name for name in self._filters.tags)
+            self._filters = replace(self._filters, tags=tuple(filter(None, names)))
+            self.filtersChanged.emit()
+        # The following tasksMutated refresh re-evaluates the query once.
+
     @Slot("QVariantList")
     def setTagFilters(self, values) -> None:
         self._set_filters(replace(self._filters, tags=tuple(str(v) for v in values)))
 
     @Slot(str)
     def toggleTagFilter(self, value: str) -> None:
-        from planner_desktop.domain.tags import normalized_tag_name
-
         normalized = normalized_tag_name(value)
         tags = list(self._filters.tags)
         if normalized in tags:
@@ -244,6 +276,13 @@ class SearchViewModel(TaskActionsViewModel):
     def openSelectedResult(self) -> None:
         if self._selected_uid:
             self.editRequested.emit(self._selected_uid)
+
+    @Slot()
+    def invalidate(self) -> None:
+        if self._open:
+            self.refresh()
+        else:
+            self._dirty = True
 
     @Slot()
     def refresh(self) -> None:

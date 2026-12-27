@@ -67,6 +67,7 @@ ColumnLayout {
         delegate: Rectangle {
             id: errorCard
             required property var modelData
+            property string choice: ""
             Layout.fillWidth: true
             implicitHeight: cardContent.implicitHeight + 2 * Theme.spacingMd
             radius: Theme.radiusSmall
@@ -113,6 +114,43 @@ ColumnLayout {
                     color: Theme.textSecondary
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
+                }
+
+                Label {
+                    text: errorCard.modelData.conflictText || ""
+                    visible: text.length > 0
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontBody
+                    font.family: Theme.fontFamily
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                }
+                Flow {
+                    visible: !!errorCard.modelData.conflictText
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingSm
+                    enabled: !!panel.vm && !panel.vm.busy
+                    AppButton {
+                        objectName: "resolveLocal_" + errorCard.modelData.operationId
+                        text: "Оставить Planner"
+                        variant: errorCard.choice === "local" ? "primary" : "secondary"
+                        onClicked: errorCard.choice = "local"
+                    }
+                    AppButton {
+                        objectName: "resolveGoogle_" + errorCard.modelData.operationId
+                        text: "Принять Google"
+                        variant: errorCard.choice === "google" ? "primary" : "secondary"
+                        onClicked: errorCard.choice = "google"
+                    }
+                    AppButton {
+                        objectName: "resolveSubmit_" + errorCard.modelData.operationId
+                        text: "Применить выбор"
+                        enabled: errorCard.choice.length > 0
+                        onClicked: panel.vm.resolveConflict(errorCard.modelData.operationId,
+                                                            errorCard.choice)
+                    }
                 }
 
                 Flow {

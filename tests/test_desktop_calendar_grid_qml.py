@@ -77,6 +77,28 @@ def test_grid_slot_editing_and_responsive_layout(tmp_path):
         close_editor()
         assert not window.repository.list_all()
 
+        # At 23:50 the default next hour is on the next day. A deliberately
+        # chosen calendar date or explicit time slot still takes precedence.
+        vm._now = lambda: datetime(2026, 12, 31, 23, 50)
+        for selected, expected in [("2026-12-31", "2027-01-01"),
+                                   ("2027-01-05", "2027-01-05")]:
+            vm.selectDate(selected)
+            QTest.keyClick(view, Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+            QTest.qWait(240)
+            assert editor.property("visible")
+            assert day.property("dateText") == expected
+            assert time.property("timeText") == "00:00"
+            close_editor()
+        vm.selectDate("2026-12-31")
+        flick.setProperty("contentY", 0)
+        QTest.qWait(120)
+        QTest.mouseDClick(view, Qt.LeftButton, Qt.NoModifier, point(3, 7.5))
+        QTest.qWait(240)
+        assert editor.property("visible")
+        assert day.property("dateText") == "2026-12-31"
+        assert time.property("timeText") == "07:30"
+        close_editor()
+
         page.setProperty("agendaExpanded", True)
         for width, height in [(1240, 800), (1060, 660), (680, 560)]:
             view.resize(width, height)

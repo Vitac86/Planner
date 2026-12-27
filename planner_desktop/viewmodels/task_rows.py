@@ -45,6 +45,7 @@ def task_to_row(task: Task, pending_uids: Set[str]) -> Dict[str, Any]:
         "completed": task.completed,
         "hasPendingSync": task.uid in pending_uids,
         "isLinked": task.google_calendar_event_id is not None,
+        "trackOverdue": task.track_overdue,
         "isScheduled": task.start is not None,
         "isRecurring": task.google_calendar_recurring_event_id is not None,
         "isSeriesOccurrence": task.series_uid is not None,

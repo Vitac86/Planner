@@ -15,7 +15,7 @@ Panel {
     id: quickAdd
 
     property bool expanded: false
-    readonly property bool popupOpen: priorityMenu.visible || dateField.pickerOpen || timeField.pickerOpen
+    readonly property bool popupOpen: tags.pickerOpen || priorityMenu.visible || dateField.pickerOpen || timeField.pickerOpen
     readonly property var preview: todayVm.todayIso && !expanded && !hasDetails
                                    ? todayVm.previewQuick(titleField.text) : ({})
     readonly property string whenText: {
@@ -84,6 +84,7 @@ Panel {
         _draftHydrating = true
         titleField.text = ""
         notesField.text = ""
+        tags.reset([])
         dateField.dateText = ""
         timeField.timeText = ""
         durationPicker.reset(preferences ? String(preferences.defaultDurationMinutes) : "")
@@ -102,11 +103,11 @@ Panel {
         if (!_draftReady || _draftHydrating || !draftStore) return
         if (!_draftTouched && !draftRestored && titleField.text.length === 0
                 && notesField.text.length === 0 && priority === 0
-                && !calendarCheck.checked) return
+                && !calendarCheck.checked && !tags.selectedIds.length) return
         _draftTouched = true
         draftStore.saveDraft("quick-add", "", {
             title: titleField.text, notes: notesField.text,
-            priority: priority, expanded: expanded,
+            priority: priority, expanded: expanded, tagIds: tags.selectedIds,
             calendarChecked: calendarCheck.checked, allDay: allDayCheck.checked,
             dateText: dateField.dateText, timeText: timeField.timeText,
             durationText: durationPicker.durationText
@@ -121,6 +122,7 @@ Panel {
             titleField.text = data.title || ""
             notesField.text = data.notes || ""
             priority = data.priority || 0
+            tags.reset(data.tagIds || [])
             expanded = !!data.expanded
             calendarCheck.checked = !!data.calendarChecked
             allDayCheck.checked = !!data.allDay
@@ -136,6 +138,10 @@ Panel {
     function submit() {
         if (todayVm.busy)
             return
+        if (!tags.finishInput()) {
+            expanded = true
+            return
+        }
         var ok
         // Collapsing the controls only hides them; it must not discard notes
         // or an explicitly selected schedule when the task is submitted.
@@ -144,13 +150,17 @@ Panel {
                 titleField.text, notesField.text, quickAdd.priority,
                 calendarCheck.checked, allDayCheck.checked,
                 dateField.dateText, timeField.timeText,
-                allDayCheck.checked ? "" : durationPicker.durationText)
+                allDayCheck.checked ? "" : durationPicker.durationText, tags.selectedIds)
         } else {
-            ok = todayVm.addQuick(titleField.text, quickAdd.priority)
+            ok = todayVm.addQuick(titleField.text, quickAdd.priority, tags.selectedIds)
         }
         if (ok) {
             clearForm()
             titleField.forceActiveFocus()
+        } else if (calendarCheck.checked && !allDayCheck.checked && !timeField.validTime) {
+            // Keep the draft, including the incomplete minutes, ready to fix.
+            quickAdd.expanded = true
+            timeField.focusInput()
         }
     }
 
@@ -240,6 +250,10 @@ Panel {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
+            Badge {
+                visible: !quickAdd.expanded && tags.selectedIds.length > 0
+                text: tags.selectedIds.length + " " + Theme.plural(tags.selectedIds.length, "тег", "тега", "тегов")
+            }
             PriorityPill { priority: quickAdd.priority }
             Label {
                 objectName: "quickAddDraftNotice"
@@ -281,6 +295,15 @@ Panel {
                 placeholderText: "Заметка (необязательно)"
                 Layout.fillWidth: true
                 onTextChanged: quickAdd.persistDraft()
+            }
+
+            TagPicker {
+                id: tags
+                objectName: "quickAddTags"
+                Layout.fillWidth: true
+                availableTags: todayVm.availableTags
+                onCreateRequested: name => handleCreated(todayVm.createTag(name))
+                onSelectedIdsChanged: quickAdd.persistDraft()
             }
 
             RowLayout {

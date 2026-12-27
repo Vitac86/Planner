@@ -23,6 +23,9 @@ from planner_desktop.repositories.template_repository import (
 from planner_desktop.storage.calendar_sync_store import CalendarSyncStore
 from planner_desktop.storage.draft_store import DraftStore
 from planner_desktop.storage.preferences_store import PreferencesStore
+from planner_desktop.storage.paths import get_desktop_data_dir
+from planner_desktop.storage.profile_backup import backup_before_migration
+from planner_desktop.storage.schema import SCHEMA_VERSION
 from planner_desktop.storage.calendar_series_sync_store import (
     CalendarSeriesSyncStore,
 )
@@ -50,6 +53,7 @@ from planner_desktop.usecases.task_service import DesktopTaskService
 from planner_desktop.usecases.tag_service import TagService
 from planner_desktop.usecases.template_service import TemplateService
 from planner_desktop.viewmodels.calendar_viewmodel import CalendarViewModel
+from planner_desktop.viewmodels.backup_viewmodel import BackupViewModel
 from planner_desktop.viewmodels.daily_tasks_viewmodel import DailyTasksViewModel
 from planner_desktop.viewmodels.date_rollover import DateRolloverMonitor
 from planner_desktop.viewmodels.history_viewmodel import HistoryViewModel
@@ -82,6 +86,7 @@ def _build_services() -> tuple[DesktopTaskService, DailyTaskService]:
             DesktopTaskService(FakeTaskRepository()),
             DailyTaskService(InMemoryDailyTaskRepository(seed=True)),
         )
+    backup_before_migration(get_desktop_data_dir(), SCHEMA_VERSION)
     repository = SQLiteTaskRepository()
     queue = CalendarSyncStore(repository.db_path)
     daily_repo = SQLiteDailyTaskRepository(repository.db_path)
@@ -118,6 +123,7 @@ class MainWindow:
         self.drafts_viewmodel = DraftsViewModel(
             DraftStore(profile_dir / "drafts.json" if profile_dir is not None else None),
             task_exists=self._draft_task_exists)
+        self.backup_viewmodel = BackupViewModel(profile_dir, self.drafts_viewmodel)
         self.undo_viewmodel = UndoViewModel(self.service.undo_service)
         if isinstance(self.repository, SQLiteTaskRepository):
             self.tag_repository = SQLiteTagRepository(self.repository.db_path)
@@ -257,6 +263,7 @@ class MainWindow:
         self.daily_viewmodel = DailyTasksViewModel(self.daily_service)
         self.history_viewmodel = HistoryViewModel(self.service, self.daily_service)
         self.search_viewmodel = SearchViewModel(self.service)
+        self.settings_viewmodel.tagNameChanged.connect(self.search_viewmodel.onTagRenamed)
         self.ui_state_viewmodel = UiStateViewModel()
 
         # Midnight and resume update local date-dependent views. Calendar's
@@ -280,7 +287,9 @@ class MainWindow:
             mutator.tasksMutated.connect(self.sync_errors_viewmodel.refresh)
             for listener in task_listeners:
                 if listener is not mutator:
-                    mutator.tasksMutated.connect(listener.refresh)
+                    refresh = (listener.invalidate if listener is self.search_viewmodel
+                               else listener.refresh)
+                    mutator.tasksMutated.connect(refresh)
 
         # Ежедневные: правки в диалоге управления освежают чек-лист «Сегодня»
         # и «Календаря» и наоборот. refresh()/refreshDaily()/setRange() эмитят
@@ -305,6 +314,7 @@ class MainWindow:
         context.setContextProperty("uiVm", self.ui_state_viewmodel)
         context.setContextProperty("prefsVm", self.preferences_viewmodel)
         context.setContextProperty("draftsVm", self.drafts_viewmodel)
+        context.setContextProperty("backupVm", self.backup_viewmodel)
         context.setContextProperty("undoVm", self.undo_viewmodel)
         context.setContextProperty("syncErrorsVm", self.sync_errors_viewmodel)
 

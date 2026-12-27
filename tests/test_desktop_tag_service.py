@@ -129,3 +129,86 @@ def test_settings_tag_management_refreshes_counts_and_assignments(tmp_path):
     assert tasks.get_by_uid(task.uid).tags == ()
     assert mutations
     tag_repo.close(); tasks.close()
+
+
+def test_quick_add_bulk_changes_and_renaming_active_search_filter(tmp_path):
+    from contextlib import closing
+    from planner_desktop.viewmodels.search_viewmodel import SearchViewModel
+
+    path = tmp_path / "desktop.db"
+    with (closing(SQLiteTaskRepository(path)) as tasks,
+          closing(SQLiteTagRepository(path)) as tag_repo,
+          closing(CalendarSyncStore(path)) as queue):
+        tags = TagService(tag_repo, tasks)
+        service = DesktopTaskService(tasks, tag_service=tags, calendar_queue=queue)
+        today = TodayViewModel(service=service)
+        search = SearchViewModel(service)
+        settings = SettingsViewModel(service, tag_service=tags, connection_checker=lambda: None)
+        today.tasksMutated.connect(search.invalidate)
+        settings.tagNameChanged.connect(search.onTagRenamed)
+        settings.tasksMutated.connect(search.invalidate)
+
+        first = today.createTag("  Работа  ")["id"]
+        assert today.createTag("рАбоТА")["id"] == first
+        second = today.createTag("Срочно")["id"]
+        assert today.addQuick("Подготовить расчёт", 1, [first])
+        assert today.addQuick("Отправить расчёт", 0, [first, first])
+        assert today.addQuick("Прогулка", 0)
+        search.setQuery("прогулка")
+        search.setStatusFilter("completed")
+        search.openForTag("Работа")
+        assert search.resultCount == 2 and not search.query
+        search.selectAllVisible()
+        assert search.bulkAddTag(second)["affected"] == 2
+        search.toggleTagFilter("срочно")
+        assert search.resultCount == 2
+        assert not settings.renameTag(first, "Срочно")
+        assert settings.renameTag(first, "Мой  проект")
+        assert search.tagFilters == ["Мой  проект", "Срочно"]
+        assert search.resultCount == 2
+        assert all(row["tags"] == ["Мой  проект", "Срочно"] for row in search.results)
+        search.selectAllVisible()
+        assert search.bulkRemoveTag(second)["affected"] == 2
+        assert search.resultCount == 0
+        assert settings.deleteTag(second)
+        assert search.tagFilters == ["Мой  проект"] and search.resultCount == 2
+        assert not today.addQuick("Просроченный черновик", 0, [second])
+        assert len(tasks.list_all()) == 3
+        assert queue.list_due_ops() == []
+
+    with closing(SQLiteTaskRepository(path)) as reopened:
+        assert [t.tags for t in reopened.list_all()] == [("Мой  проект",), ("Мой  проект",), ()]
+
+
+def test_calendar_week_reuses_tasks_and_tracks_tag_writes_from_another_connection(tmp_path):
+    from contextlib import closing
+    from planner_desktop.viewmodels.calendar_viewmodel import CalendarViewModel
+
+    path = tmp_path / "desktop.db"
+    with closing(SQLiteTaskRepository(path)) as tasks, closing(SQLiteTagRepository(path)) as tag_repo:
+        tags = TagService(tag_repo, tasks)
+        first = tags.create("Команда")
+        monday = datetime(2026, 12, 28)
+        event = tasks.add(Task(title="Переезд", start=monday - timedelta(hours=1),
+                               end=monday + timedelta(hours=10)))
+        vm = CalendarViewModel(repository=tasks, now_provider=lambda: monday)
+        # A task that starts in the previous week must survive SQL prefiltering.
+        tags.set_task_tags(event.uid, [first.id])
+        queries = []
+        tasks._connection.set_trace_callback(queries.append)
+        assert vm.visibleDates[0]["taskCount"] == 1
+        assert vm.gridDays and vm.weekDays
+        assert vm.selectedDayTasks[0]["tags"] == ["Команда"]
+        assert len([q for q in queries if "SELECT tasks.*" in q]) == 1
+        tags.rename(first.id, "Выезд")
+        assert vm.selectedDayTasks[0]["tags"] == ["Выезд"]
+        queries.clear()
+        signals = []
+        vm.gridChanged.connect(lambda: signals.append("grid"))
+        vm.clockChanged.connect(lambda: signals.append("clock"))
+        vm.refreshCurrentTime()
+        assert signals == ["clock"]
+        assert not queries
+        vm.nextWeek()
+        assert vm.gridDays and vm.visibleDates[0]["taskCount"] == 0
+        assert len([q for q in queries if "SELECT tasks.*" in q]) == 1

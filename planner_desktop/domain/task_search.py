@@ -143,7 +143,7 @@ def _matches_filters(task: Task, filters: SearchFilters, today: date) -> bool:
         return False
 
     if filters.tags:
-        task_tags = set(_task_tag_values(task))
+        task_tags = {normalized_tag_name(tag) for tag in task.tags}
         if not set(filters.tags).issubset(task_tags):
             return False
     return True

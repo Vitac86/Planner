@@ -286,7 +286,7 @@ def test_remote_newer_wins_without_pending_op(engine, repo, gateway):
     assert repo.get(task.id).title == "Новее на телефоне"
 
 
-def test_local_newer_wins_and_enqueues_push(repo, store, db_path):
+def test_local_newer_stays_local_but_push_checks_google_version(repo, store, db_path):
     # шлюз с часами в прошлом: любая правка «с телефона» старее локальной
     gateway = FakeCalendarGateway(base_time=utc_now() - timedelta(hours=1))
     engine = CalendarSyncEngine(repo, store, gateway)
@@ -304,6 +304,11 @@ def test_local_newer_wins_and_enqueues_push(repo, store, db_path):
     assert stored.title == "Свежая локальная"       # локальная не затёрта
     assert store.has_pending_op(stored.uid) is True  # и поставлена в push
 
+    engine.push_pending()
+    assert gateway.get_event(created.id).summary == "Старая правка с телефона"
+    conflict, = store.list_terminal_ops()
+    assert "412" in conflict.last_error
+    store.retry_terminal_op(conflict.id, choice="local")
     engine.push_pending()
     assert gateway.get_event(created.id).summary == "Свежая локальная"
 

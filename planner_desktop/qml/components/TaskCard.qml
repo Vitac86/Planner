@@ -41,6 +41,7 @@ Item {
     property bool selected: false
     signal toggled(string uid)
     signal editRequested(string uid)
+    signal tagsRequested(string uid)
     signal deleteRequested(string uid)
     signal selectRequested(string uid)
     signal selectionRequested(string uid, bool ctrl, bool shift)
@@ -103,6 +104,11 @@ Item {
         objectName: "taskActionsMenu"
         width: 228
         MenuItem { text: "Изменить"; onTriggered: card.editRequested(card.uid) }
+        MenuItem {
+            objectName: "taskTagsAction"
+            text: "Изменить теги…"
+            onTriggered: card.tagsRequested(card.uid)
+        }
         MenuItem {
             visible: card.allowFocus && !card.completed
             height: visible ? implicitHeight : 0
@@ -272,6 +278,7 @@ Item {
                     name: "+" + card.tagOverflow
                     compact: true
                     Accessible.name: "Ещё тегов: " + card.tagOverflow
+                    onClicked: card.tagsRequested(card.uid)
                 }
             }
         }

@@ -24,6 +24,8 @@ Panel {
     property string seriesSummary: ""
 
     signal editRequested(string uid)
+    signal tagsRequested(string uid)
+    signal trackOverdueRequested(string uid, bool value)
     signal toggleRequested(string uid)
     signal deleteRequested(string uid)
     signal duplicateRequested(string uid)
@@ -156,23 +158,41 @@ Panel {
             Layout.fillWidth: true
         }
 
+        CheckBox {
+            objectName: "trackOverdue"
+            Layout.fillWidth: true
+            visible: !!(inspector.task && inspector.task.isLinked)
+            enabled: !inspector.busy
+            checked: !!(inspector.task && inspector.task.trackOverdue)
+            text: "Учитывать просрочку"
+            font.pixelSize: Theme.fontBody
+            ToolTip.visible: hovered
+            ToolTip.text: "Показывать в «Просрочено», если день закончился, а задача ещё открыта"
+            onClicked: inspector.trackOverdueRequested(inspector._uid, checked)
+        }
+
         Flow {
             Layout.fillWidth: true
             spacing: Theme.spacingXs
-            visible: !!(inspector.task && inspector.task.tags
-                        && inspector.task.tags.length > 0)
             Repeater {
                 model: inspector.task && inspector.task.tags ? inspector.task.tags : []
                 delegate: TagChip {
                     required property var modelData
                     name: String(modelData)
                     compact: true
+                    Accessible.description: "Изменить теги задачи"
+                    onClicked: inspector.tagsRequested(inspector._uid)
                 }
             }
             TagChip {
-                visible: !!(inspector.task && inspector.task.tagOverflow > 0)
-                name: "+" + (inspector.task ? inspector.task.tagOverflow : 0)
+                objectName: "inspectorEditTags"
+                name: inspector.task && inspector.task.tagOverflow > 0
+                    ? "+" + inspector.task.tagOverflow + " · Изменить" :
+                    inspector.task && inspector.task.tags.length ? "Изменить" : "+ Добавить тег"
+                selected: true
                 compact: true
+                Accessible.name: "Изменить теги задачи"
+                onClicked: inspector.tagsRequested(inspector._uid)
             }
         }
 

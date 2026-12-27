@@ -26,6 +26,8 @@ class TaskRepository(Protocol):
 
     def update_local(self, task: Task) -> Task: ...
 
+    def set_track_overdue(self, uid: str, enabled: bool) -> bool: ...
+
     def update_local_fields(
         self, uid: str, *, priority: Optional[int] = None,
         completed: Optional[bool] = None,

@@ -190,6 +190,11 @@ def test_preset_plus_hour_refuses_without_time():
     assert result.date_text == "2026-07-14"
 
 
+def test_plus_hour_cannot_reinterpret_incomplete_minutes():
+    state = EditorState(mode=MODE_TIMED, date_text="2026-07-14", time_text="9:3")
+    assert not apply_editor_preset(PRESET_PLUS_HOUR, state, today=TUESDAY).ok
+
+
 def test_unknown_preset_is_refused_not_crashing():
     result = apply_editor_preset("nonsense", EditorState(), today=TUESDAY)
     assert not result.ok

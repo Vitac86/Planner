@@ -26,6 +26,10 @@ def test_recurring_template_requires_schedule_rule_and_valid_time():
         rule=RecurrenceRule(RecurrenceFrequency.DAILY),
     ))
     assert BAD_TEMPLATE_TIME_ERROR in bad_time.errors
+    partial = service.create_template(TaskTemplate(
+        name="Incomplete", title="Call", schedule_mode="timed", time_text="9:3",
+    ))
+    assert BAD_TEMPLATE_TIME_ERROR in partial.errors
 
 
 def test_prefill_is_non_persisting_and_contains_no_google_metadata():

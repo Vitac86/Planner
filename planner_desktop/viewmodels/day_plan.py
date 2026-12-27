@@ -30,7 +30,9 @@ def _group(task: Task, day: date) -> str | None:
     if end and (end.date() > day or
                 (end.date() == day and not task.is_all_day and end.time() != time.min)):
         return "today"
-    return None if task.completed else "overdue"
+    if task.completed or (task.google_calendar_event_id and not task.track_overdue):
+        return None
+    return "overdue"
 
 
 def _order(task: Task, priority_first: bool):

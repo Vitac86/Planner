@@ -150,7 +150,8 @@ def event_to_new_task(event: CalendarEvent) -> Task:
     """
     if event.is_cancelled:
         raise ValueError("Отменённое событие не мапится в новую задачу.")
-    task = Task(title=event.summary or "(без названия)", notes=event.description)
+    task = Task(title=event.summary or "(без названия)", notes=event.description,
+                track_overdue=False)
     _event_times_to_task_fields(event, task)
     _event_link_to_task_fields(event, task)
     task.updated_at = event.updated_at or utc_now()

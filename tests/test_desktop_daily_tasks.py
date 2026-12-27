@@ -107,10 +107,11 @@ def test_occurrences_only_include_matching_weekday(service):
 def test_occurrences_sorted_by_time_then_title(service):
     service.create("Вечер", weekdays_mask=ALL_WEEKDAYS_MASK, preferred_time="20:00")
     service.create("Утро", weekdays_mask=ALL_WEEKDAYS_MASK, preferred_time="08:00")
+    service.create("Звонок", weekdays_mask=ALL_WEEKDAYS_MASK, preferred_time="9:30")
     service.create("Без времени", weekdays_mask=ALL_WEEKDAYS_MASK)
 
     order = [o.task.title for o in service.occurrences_for(MONDAY)]
-    assert order == ["Утро", "Вечер", "Без времени"]
+    assert order == ["Утро", "Звонок", "Вечер", "Без времени"]
 
 
 def test_disabled_task_never_appears(service):
@@ -148,6 +149,7 @@ def test_validate_daily_rules():
     assert validate_daily("", ALL_WEEKDAYS_MASK, "")  # пустое имя
     assert validate_daily("Ok", 0, "")                # ни одного дня
     assert validate_daily("Ok", ALL_WEEKDAYS_MASK, "25:99")  # плохое время
+    assert validate_daily("Ok", ALL_WEEKDAYS_MASK, "9:3")
 
 
 def test_create_rejects_invalid_and_keeps_store_empty(service):

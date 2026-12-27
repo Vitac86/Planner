@@ -8,6 +8,7 @@ Rectangle {
     id: chip
     property string name: ""
     property bool removable: false
+    property bool editable: false
     property bool selected: false
     property bool compact: false
     signal clicked(string name)
@@ -23,7 +24,7 @@ Rectangle {
 
     Accessible.role: Accessible.Button
     Accessible.name: "Тег: " + name
-    Accessible.description: removable
+    Accessible.description: editable ? "Переименовать тег во всех задачах" : removable
         ? "Нажмите, чтобы выбрать; отдельная кнопка удаляет тег из задачи"
         : "Нажмите, чтобы отфильтровать задачи по тегу"
     Accessible.focusable: true
@@ -42,7 +43,15 @@ Rectangle {
             color: chip.selected ? Theme.accent : Theme.textSecondary
             elide: Text.ElideRight
         }
+        AppIcon {
+            visible: chip.editable
+            name: "edit"
+            color: Theme.textMuted
+            size: 13
+        }
         IconButton {
+            id: removeButton
+            objectName: "removeTagButton"
             visible: chip.removable
             implicitWidth: 24
             implicitHeight: 24
@@ -54,8 +63,11 @@ Rectangle {
         }
     }
 
+    HoverHandler { cursorShape: Qt.PointingHandCursor }
     TapHandler {
-        onTapped: {
+        onTapped: point => {
+            if (removeButton.visible && removeButton.contains(removeButton.mapFromItem(chip, point.position)))
+                return
             chip.forceActiveFocus()
             chip.clicked(chip.name)
         }

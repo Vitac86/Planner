@@ -9,7 +9,7 @@ ColumnLayout {
     property var vm: null
     property bool compact: false
     spacing: Theme.spacingSm
-    readonly property bool popupOpen: scopeCombo.popup.visible || priorityCombo.popup.visible || kindCombo.popup.visible
+    readonly property bool popupOpen: scopeCombo.popup.visible || priorityCombo.popup.visible || kindCombo.popup.visible || tagCombo.popup.visible
 
     SegmentedControl {
         Layout.fillWidth: true
@@ -57,6 +57,7 @@ ColumnLayout {
                 var values = ["all", "today", "this_week", "scheduled", "undated", "all_day"]
                 return Math.max(0, values.indexOf(bar.vm ? bar.vm.scopeFilter : "all"))
             }
+            displayText: bar.compact && currentIndex === 0 ? "Расписание" : currentText
             Accessible.name: "Фильтр расписания"
             onActivated: bar.vm.setScopeFilter(model[currentIndex].value)
         }
@@ -64,6 +65,7 @@ ColumnLayout {
             id: priorityCombo
             model: ["Любой приоритет", "Без приоритета", "Низкий", "Средний", "Высокий"]
             currentIndex: bar.vm ? bar.vm.priorityFilter + 1 : 0
+            displayText: bar.compact && currentIndex === 0 ? "Приоритет" : currentText
             Accessible.name: "Фильтр приоритета"
             onActivated: bar.vm.setPriorityFilter(currentIndex - 1)
         }
@@ -82,6 +84,22 @@ ColumnLayout {
             }
             Accessible.name: "Фильтр вида задачи"
             onActivated: bar.vm.setKindFilter(model[currentIndex].value)
+        }
+        Filter {
+            id: tagCombo
+            objectName: "searchTagPicker"
+            visible: count > 0
+            Layout.preferredWidth: 148
+            model: bar.vm ? bar.vm.availableTags : []
+            textRole: "name"
+            currentIndex: -1
+            displayText: "Теги" + (bar.vm && bar.vm.tagFilters.length ? " · " + bar.vm.tagFilters.length : "")
+            Accessible.name: "Отобрать задачи по тегам"
+            onActivated: index => {
+                const tag = model[index]
+                if (tag) bar.vm.toggleTagFilter(tag.name)
+                currentIndex = -1
+            }
         }
         AppButton {
             visible: bar.vm && bar.vm.activeFilterCount > 0
