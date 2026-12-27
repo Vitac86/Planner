@@ -64,6 +64,7 @@ class TodayViewModel(TaskActionsViewModel):
     tasksChanged = Signal()
     agendaChanged = Signal()
     dailyChanged = Signal()
+    progressChanged = Signal()
     dailyMutated = Signal()
     errorChanged = Signal()
 
@@ -92,6 +93,8 @@ class TodayViewModel(TaskActionsViewModel):
         self._priority_first = False
         self._collapsed = {"tomorrow"}
         self._overdue_touched = False
+        self.dailyChanged.connect(self.progressChanged.emit)
+        self.tasksChanged.connect(self.progressChanged.emit)
         self._ensure_today(notify=False)
         self._reload_plan()
 
@@ -233,6 +236,15 @@ class TodayViewModel(TaskActionsViewModel):
         )
 
     # ---- статистика шапки ---------------------------------------------------
+
+    @Property("QVariantMap", notify=progressChanged)
+    def dayProgress(self) -> Dict[str, int]:
+        # Calendar overlays are views of this same checklist, never extra tasks.
+        checklist = self._daily.occurrences_for(self._now().date())
+        done = self.completedTodayCount + sum(occ.done for occ in checklist)
+        total = self.todayCount + len(checklist)
+        percent = (200 * done + total) // (2 * total) if total else 0
+        return {"done": done, "total": total, "percent": percent, "left": total - done}
 
     @Property(int, notify=tasksChanged)
     def todayCount(self) -> int:

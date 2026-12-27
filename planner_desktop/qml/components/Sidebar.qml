@@ -128,8 +128,7 @@ Rectangle {
             objectName: "sidebarToday"
             text: "Сегодня"
             symbol: "today"
-            badge: todayVm.todayCount > todayVm.completedTodayCount
-                   ? String(todayVm.todayCount - todayVm.completedTodayCount) : ""
+            badge: todayVm.dayProgress.left ? String(todayVm.dayProgress.left) : ""
             active: sidebar.currentIndex === 0
             onClicked: sidebar.pageSelected(0)
         }

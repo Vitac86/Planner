@@ -117,6 +117,8 @@ class CalendarPullStats:
     # Phase 3.2B3C2: pull-side unexpected changes while a durable adoption
     # claim is active.
     adoption_conflicts_detected: int = 0
+    daily_conflicts: int = 0
+    daily_pulled: int = 0
 
 
 @dataclass

@@ -17,7 +17,7 @@ Panel {
             Layout.fillWidth: true
             spacing: 6
             Label {
-                text: "Ежедневные"
+                text: "Регулярные"
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSubtitle
                 font.weight: Font.DemiBold
@@ -28,9 +28,9 @@ Panel {
             }
             Item { Layout.fillWidth: true }
             IconButton {
-                objectName: "manageDaily"
+                objectName: panel.visible ? "manageDaily" : ""
                 iconName: "settings"
-                tip: "Настроить ежедневные задачи"
+                tip: "Настроить регулярные задачи"
                 onClicked: panel.manageRequested()
             }
         }
@@ -38,6 +38,7 @@ Panel {
             model: todayVm.dailyTasks
             delegate: AbstractButton {
                 id: habit
+                objectName: panel.visible ? "regularCheck_" + modelData.uid : ""
                 required property var modelData
                 Layout.fillWidth: true
                 implicitHeight: 36
@@ -78,7 +79,7 @@ Panel {
         AppButton {
             visible: todayVm.dailyTotalCount === 0
             objectName: panel.visible ? "addDailyHabit" : ""
-            text: "Добавить привычку"
+            text: "Добавить регулярную задачу"
             variant: "ghost"
             leftPadding: 4
             iconName: "plus"

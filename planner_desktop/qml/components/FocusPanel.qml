@@ -20,6 +20,9 @@ Panel {
             AppIcon { name: "timer"; color: Theme.accent; size: 18 }
             Label {
                 text: "Фокус"
+                ToolTip.visible: focusHelp.hovered
+                ToolTip.text: "Таймер для работы без отвлечений. В конце появится напоминание о перерыве. Задачу отметьте вручную."
+                HoverHandler { id: focusHelp }
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSubtitle
                 font.weight: Font.DemiBold

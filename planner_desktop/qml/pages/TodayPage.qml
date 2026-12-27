@@ -112,6 +112,9 @@ Item {
             Layout.fillWidth: true
             title: "Сегодня"
             subtitle: todayVm.headerDateText.charAt(0).toUpperCase() + todayVm.headerDateText.slice(1)
+                      + (!page.wide && page.showCompletionStats && todayVm.dayProgress.total
+                         ? "\nПрогресс дня · " + todayVm.dayProgress.done + " из " + todayVm.dayProgress.total
+                           + " · " + todayVm.dayProgress.percent + "%" : "")
             IconButton {
                 visible: !page.wide
                 iconName: "timer"
@@ -145,7 +148,8 @@ Item {
                     y: parent.height
                     x: parent.width - width
                     MenuItem { text: "Со временем"; onTriggered: page.newScheduledTask() }
-                    MenuItem { text: "Без даты"; onTriggered: editorDialog.openForCreate("") }
+                    MenuItem { text: "Без даты"; onTriggered: editorDialog.openForCreate("", true) }
+                    MenuItem { text: "Регулярная задача…"; onTriggered: dailyDialog.openCreate() }
                     MenuItem { text: "Из шаблона…"; onTriggered: page.newTaskFromTemplate() }
                 }
             }
@@ -174,7 +178,7 @@ Item {
                     spacing: 16
                     Item { implicitHeight: 2 }
                     Panel {
-                        visible: page.rows.length === 0
+                        visible: page.rows.length === 0 && (!todayVm.dailyTotalCount || todayVm.agendaFilter !== "all")
                         Layout.fillWidth: true
                         implicitHeight: empty.implicitHeight + 56
                         EmptyState {
@@ -346,6 +350,7 @@ Item {
                         DaySummary {
                             Layout.fillWidth: true
                             showStats: page.showCompletionStats
+                            onRegularRequested: uid => { dailyDialog.openList(); dailyDialog.startEdit(uid) }
                             onEditRequested: uid => editorDialog.openForEdit(uid)
                         }
                         FocusPanel { Layout.fillWidth: true; session: page.session }

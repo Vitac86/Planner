@@ -106,6 +106,7 @@ def copy_files(output: Path, sources: list[Path]):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dest)
     shutil.copyfile(HERE / "planner_start.py", lib / "planner_start.py")
+    shutil.copyfile(HERE / "upgrade.py", lib / "planner_upgrade.py")
     shutil.copytree(HERE / "licenses", lib / "licenses")
     shutil.copyfile(LOCK, lib / "licenses" / "packages.txt")
     (lib / "NOTICE.txt").write_text(

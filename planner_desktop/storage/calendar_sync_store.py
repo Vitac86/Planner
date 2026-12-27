@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from planner_desktop.domain.task import utc_now
+from planner_desktop.storage.daily_calendar_sync_store import DailyCalendarSyncStore
 from planner_desktop.storage.paths import ensure_desktop_data_dir, get_desktop_db_path
 from planner_desktop.storage.schema import create_schema
 from planner_desktop.sync.sync_types import OpKind, OpStatus, PendingOp
@@ -79,6 +80,7 @@ class CalendarSyncStore:
         self._connection = sqlite3.connect(str(self.db_path))
         self._connection.row_factory = sqlite3.Row
         create_schema(self._connection)
+        self.daily = DailyCalendarSyncStore(self._connection)
 
     def close(self) -> None:
         self._connection.close()
@@ -257,7 +259,7 @@ class CalendarSyncStore:
             "SELECT COUNT(*) AS n FROM desktop_pending_calendar_ops WHERE status = ?",
             (OpStatus.PENDING.value,),
         ).fetchone()
-        return int(row["n"])
+        return int(row["n"]) + self.daily.pending_count()
 
     def count_terminal_ops(self) -> int:
         """Сколько операций в dead-letter (для статистики в UI/настройках)."""
@@ -265,15 +267,26 @@ class CalendarSyncStore:
             "SELECT COUNT(*) AS n FROM desktop_pending_calendar_ops WHERE status = ?",
             (OpStatus.TERMINAL.value,),
         ).fetchone()
-        return int(row["n"])
+        return int(row["n"]) + self.daily.terminal_count()
 
     def count_pending_by_op(self) -> Dict[str, int]:
         """Разбивка ожидающих операций по типу: {'create': n, 'update': n,
         'delete': n} — для наглядного статуса синка в «Настройках»."""
         counts = {kind.value: 0 for kind in OpKind}
         rows = self._connection.execute(
-            "SELECT op, COUNT(*) AS n FROM desktop_pending_calendar_ops "
-            "WHERE status = ? GROUP BY op",
+            """
+            SELECT op, COUNT(*) AS n FROM (
+                SELECT op FROM desktop_pending_calendar_ops WHERE status=?
+                UNION ALL
+                SELECT CASE
+                    WHEN d.deleted_at IS NOT NULL OR NOT d.enabled OR NOT c.google_sync
+                        THEN 'delete'
+                    WHEN c.remote_etag IS NULL THEN 'create'
+                    ELSE 'update' END
+                  FROM desktop_daily_calendar c JOIN desktop_daily_tasks d ON d.uid=c.daily_uid
+                 WHERE c.revision > c.synced_revision
+            ) GROUP BY op
+            """,
             (OpStatus.PENDING.value,),
         ).fetchall()
         for row in rows:
@@ -284,8 +297,15 @@ class CalendarSyncStore:
         """Время самой свежей ожидающей операции — «последнее локальное
         изменение, ждущее синка». None, если очередь пуста."""
         row = self._connection.execute(
-            "SELECT MAX(created_at) AS ts FROM desktop_pending_calendar_ops "
-            "WHERE status = ?",
+            """
+            SELECT MAX(created_at) AS ts FROM (
+                SELECT created_at FROM desktop_pending_calendar_ops WHERE status=?
+                UNION ALL
+                SELECT d.updated_at FROM desktop_daily_calendar c
+                  JOIN desktop_daily_tasks d ON d.uid=c.daily_uid
+                 WHERE c.revision > c.synced_revision
+            )
+            """,
             (OpStatus.PENDING.value,),
         ).fetchone()
         return _text_to_dt(row["ts"]) if row is not None else None

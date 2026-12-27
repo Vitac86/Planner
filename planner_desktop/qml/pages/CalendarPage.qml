@@ -73,6 +73,14 @@ Item {
         if (!page.wide && calendarVm.selectedUid === uid)
             inspectorDrawer.open()
     }
+    function openDaily(uid, dateText) {
+        page.extendingSelection = false
+        page.resetTime()
+        inspectorDrawer.close()
+        calendarVm.selectDailyDate(dateText)
+        page.agendaExpanded = true
+        Qt.callLater(dailyList.reveal, uid)
+    }
 
     Timer {
         interval: 60000
@@ -365,7 +373,7 @@ Item {
                 }
                 ToolTip.visible: hovered
                 ToolTip.delay: 350
-                ToolTip.text: page.agendaExpanded ? "Скрыть план дня" : "Задачи и ежедневные дела"
+                ToolTip.text: page.agendaExpanded ? "Скрыть план дня" : "Задачи и регулярные дела"
             }
         }
 
@@ -420,6 +428,7 @@ Item {
                             dayList.positionViewAtBeginning()
                         }
                         onEventSelected: (uid, dateText) => page.selectGridEvent(uid, dateText)
+                        onDailyRequested: (uid, dateText) => page.openDaily(uid, dateText)
                         onEventEditRequested: uid => page.editEvent(uid)
                         onEmptyTimeSelected: (dateText, minute) => page.selectTime(dateText, minute)
                         onEmptyTimeActivated: (dateText, minute) => {
@@ -478,7 +487,7 @@ Item {
                                 }
                                 Label {
                                     text: "Выполнено " + calendarVm.selectedCompletedCount + " из "
-                                          + calendarVm.selectedTaskTotal + " · Ежедневные " + calendarVm.selectedDailyCount
+                                          + calendarVm.selectedTaskTotal + " · Регулярные " + calendarVm.selectedDailyCount
                                     font.pixelSize: Theme.fontCaption
                                     font.family: Theme.fontFamily
                                     color: Theme.textMuted
@@ -511,13 +520,13 @@ Item {
                                         { label: "Все", value: "all" },
                                         { label: "Актив.", value: "active" },
                                         { label: "Готовые", value: "completed" },
-                                        { label: "Ежедн.", value: "daily" }
+                                        { label: "Регул.", value: "daily" }
                                       ]
                                     : [
                                         { label: "Все", value: "all", count: calendarVm.selectedTaskTotal },
                                         { label: "Активные", value: "active", count: calendarVm.selectedActiveCount },
                                         { label: "Выполненные", value: "completed", count: calendarVm.selectedCompletedCount },
-                                        { label: "Ежедневные", value: "daily", count: calendarVm.selectedDailyCount }
+                                        { label: "Регулярные", value: "daily", count: calendarVm.selectedDailyCount }
                                       ]
                                 onSelected: value => calendarVm.setFilter(value)
                             }
@@ -585,24 +594,44 @@ Item {
 
                             ListView {
                                 id: dailyList
+                                objectName: "calendarDailyList"
                                 anchors.fill: parent
                                 clip: true
                                 spacing: Theme.spacingSm
-                                visible: calendarVm.filterMode === "daily"
-                                         && calendarVm.selectedDayDailyTasks.length > 0
+                                visible: calendarVm.filterMode === "daily" && count > 0
                                 model: calendarVm.selectedDayDailyTasks
                                 boundsBehavior: Flickable.StopAtBounds
                                 ScrollBar.vertical: ScrollBar {}
 
+                                function reveal(uid) {
+                                    if (!visible) return
+                                    for (var i = 0; i < count; ++i) {
+                                        if (model[i].uid !== uid) continue
+                                        currentIndex = i
+                                        positionViewAtIndex(i, ListView.Contain)
+                                        forceActiveFocus()
+                                        return
+                                    }
+                                }
+                                function toggle(uid) {
+                                    if (calendarVm.toggleDailyCompleted(uid))
+                                        Qt.callLater(dailyList.reveal, uid)
+                                }
+                                Keys.onSpacePressed: if (currentItem) toggle(currentItem.modelData.uid)
+                                Keys.onReturnPressed: if (currentItem) toggle(currentItem.modelData.uid)
+                                Keys.onEnterPressed: if (currentItem) toggle(currentItem.modelData.uid)
+
                                 delegate: Rectangle {
                                     required property var modelData
+                                    objectName: "calendarDaily_" + modelData.uid
+                                    readonly property bool focused: ListView.isCurrentItem && dailyList.activeFocus
                                     width: dailyList.width
                                     implicitHeight: 48
                                     radius: Theme.radiusSmall
                                     color: modelData.done ? Theme.successSoft : Theme.surfaceMuted
-                                    border.color: modelData.done
-                                                  ? Theme.successSoftBorder : Theme.border
-                                    border.width: 1
+                                    border.color: focused ? Theme.focusRing
+                                                  : modelData.done ? Theme.successSoftBorder : Theme.border
+                                    border.width: focused ? 2 : 1
 
                                     RowLayout {
                                         anchors.fill: parent
@@ -633,16 +662,17 @@ Item {
                                             elide: Text.ElideRight
                                             Layout.fillWidth: true
                                         }
-                                        Badge { text: "ежедневная"; fg: Theme.accent; bg: Theme.accentSoft }
+                                        Badge { text: "регулярная"; fg: Theme.accent; bg: Theme.accentSoft }
                                     }
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: calendarVm.toggleDailyCompleted(modelData.uid)
+                                        onClicked: dailyList.toggle(modelData.uid)
                                     }
                                     Accessible.role: Accessible.CheckBox
                                     Accessible.name: modelData.title
                                     Accessible.checked: modelData.done
+                                    Accessible.onPressAction: dailyList.toggle(modelData.uid)
                                 }
                             }
 
@@ -652,7 +682,7 @@ Item {
                                 spacing: Theme.spacingSm
                                 Label {
                                     anchors.horizontalCenter: parent.horizontalCenter
-                                    text: calendarVm.filterMode === "daily" ? "Нет ежедневных дел на этот день"
+                                    text: calendarVm.filterMode === "daily" ? "Нет регулярных дел на этот день"
                                           : calendarVm.selectedTaskTotal === 0 ? "В плане пока нет задач"
                                           : "Нет задач по выбранному фильтру"
                                     color: Theme.textSecondary

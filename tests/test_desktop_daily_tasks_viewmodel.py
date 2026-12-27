@@ -90,4 +90,4 @@ def test_mutations_emit_signals(vm):
     uid = vm.items[0]["uid"]
     vm.remove(uid)
     assert len(mutated) == 2
-    assert toasts == ["Ежедневная задача сохранена", "Ежедневная задача удалена"]
+    assert toasts == ["Регулярная задача сохранена", "Регулярная задача удалена"]

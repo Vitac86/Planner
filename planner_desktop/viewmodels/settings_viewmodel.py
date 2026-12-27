@@ -42,8 +42,8 @@ from planner_desktop.viewmodels.auto_sync import AutoSyncScheduler
 logger = logging.getLogger(__name__)
 
 APP_MODE_TEXT = (
-    "Десктоп на PySide6 + Qt Quick/QML — единственная поддерживаемая "
-    "версия Planner. Запуск: run_desktop.py (или start_planner.bat)."
+    "Задачи и настройки хранятся на этом компьютере. "
+    "Для синхронизации с календарём подключите Google."
 )
 SYNC_NOTE_TEXT = (
     "После подключения Google изменения отправляются автоматически через "
@@ -298,6 +298,9 @@ class SettingsViewModel(QObject):
     def _sync_automatically(self) -> None:
         if self.autoSyncEnabled and self.manualSyncEnabled:
             self._start_sync(automatic=True)
+        elif self.autoSyncEnabled:
+            # The profile token may have been removed outside a running app.
+            self.syncStateChanged.emit()
 
     # ---- сводка последнего синка ----------------------------------------------------
 
@@ -1278,7 +1281,7 @@ class SettingsViewModel(QObject):
             f"Путь БД: {self.dbPath}",
             f"Версия схемы: {self.schemaVersion}",
             f"Задач (активных): {self.taskCount}",
-            f"Ежедневных задач: {self.dailyTaskCount}",
+            f"Регулярных задач: {self.dailyTaskCount}",
             f"Операций в очереди: {self.pendingOpsCount} "
             f"(create {breakdown.get('create', 0)}, "
             f"update {breakdown.get('update', 0)}, "

@@ -17,7 +17,7 @@ SettingsLayout {
                  || settingsVm.unresolvedOccurrenceQuarantineCount > 0
                  || settingsVm.terminalOccurrenceOpsCount > 0 || settingsVm.failedResolutionCount > 0
                  || settingsVm.conflictRemoteSplitCount > 0 || settingsVm.terminalRemoteSplitCount > 0
-    readonly property bool dialogsOpen: tagDeleteDialog.visible || templateDeleteDialog.visible
+    readonly property bool dialogsOpen: syncErrorsPanel.dailyEditorOpen || tagDeleteDialog.visible || templateDeleteDialog.visible
                                         || templateEditor.visible || occurrenceConflictDialog.visible
                                         || keepPlannerOccurrenceConfirm.visible || remoteSplitRecoveryDialog.visible
 
@@ -107,6 +107,12 @@ SettingsLayout {
             visible: page.section === SettingsLayout.General
             Layout.fillWidth: true
             vm: typeof prefsVm !== "undefined" ? prefsVm : null
+        }
+
+        UpdatePanel {
+            vm: typeof updateVm !== "undefined" ? updateVm : null
+            visible: page.section === SettingsLayout.Data && !!vm
+            Layout.fillWidth: true
         }
 
         BackupPanel {
@@ -1301,7 +1307,7 @@ SettingsLayout {
                     DiagVal { text: String(settingsVm.schemaVersion) }
                     DiagKey { text: "Задач (активных):" }
                     DiagVal { text: String(settingsVm.taskCount) }
-                    DiagKey { text: "Ежедневных задач:" }
+                    DiagKey { text: "Регулярных задач:" }
                     DiagVal { text: String(settingsVm.dailyTaskCount) }
                     DiagKey { text: "Операций в очереди:" }
                     DiagVal { text: String(settingsVm.pendingOpsCount) }

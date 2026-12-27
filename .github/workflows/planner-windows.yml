@@ -3,10 +3,12 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/planner-daily-workflow]
+    tags: ['v*.*.*']
     paths:
       - .github/workflows/planner-windows.yml
       - scripts/windows/**
       - planner_desktop/**
+      - tests/test_windows_upgrade.py
       - '*.bat'
 
 permissions:
@@ -29,6 +31,10 @@ jobs:
         run: python scripts/windows/build.py
       - name: Check the source launchers using cmd.exe
         run: python -m pytest -q tests/test_setup_planner.py
+      - name: Check Windows update, restart and rollback
+        env:
+          PLANNER_UPGRADE_TEST_ZIP: dist/Planner_Windows_x64.zip
+        run: python -m pytest -q tests/test_windows_upgrade.py
       - uses: actions/upload-artifact@v4
         with:
           name: Planner-portable-x64
@@ -36,3 +42,27 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: portable
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Planner-portable-x64
+      - name: Verify release tag
+        run: |
+          version=$(python -c 'from planner_desktop.version import APP_VERSION; print(APP_VERSION)')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Publish tested Windows package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Planner_Windows_x64.zip --verify-tag \
+            --title "Planner $GITHUB_REF_NAME" --generate-notes

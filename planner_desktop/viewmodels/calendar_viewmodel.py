@@ -7,7 +7,7 @@ contracts remain available alongside the grid.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from math import ceil
 from typing import Any, Dict, Iterable, List, Optional
@@ -28,16 +28,16 @@ from planner_desktop.domain.calendar_interactions import (
 from planner_desktop.domain.calendar_layout import (
     CalendarEventBlock,
     CalendarGridConfig,
-    CalendarLayout,
     layout_calendar_events,
 )
+from planner_desktop.domain.commands import parse_time
 from planner_desktop.domain.task import Task
 from planner_desktop.repositories import TaskRepository
 from planner_desktop.repositories.daily_task_repository import (
     InMemoryDailyTaskRepository,
 )
 from planner_desktop.repositories.fake_task_repository import FakeTaskRepository
-from planner_desktop.usecases.daily_task_service import DailyTaskService
+from planner_desktop.usecases.daily_task_service import DailyOccurrence, DailyTaskService
 from planner_desktop.usecases.task_service import DesktopTaskService
 from planner_desktop.viewmodels.task_actions import TaskActionsViewModel
 from planner_desktop.viewmodels.task_rows import task_to_row
@@ -93,6 +93,20 @@ def _task_end(task: Task) -> datetime:
     except (TypeError, ValueError, OverflowError):
         duration = 0
     return start + timedelta(minutes=duration if duration > 0 else 15)
+
+
+@dataclass(frozen=True)
+class _DailyEvent:
+    """Read-only layout input. Keep the original date even past midnight."""
+
+    occurrence: DailyOccurrence
+    start: datetime
+    end: datetime
+    is_all_day: bool
+
+    @property
+    def uid(self) -> str:
+        return f"daily:{self.start.date().isoformat()}:{self.occurrence.task.uid}"
 
 
 class CalendarViewModel(TaskActionsViewModel):
@@ -417,16 +431,48 @@ class CalendarViewModel(TaskActionsViewModel):
             dead = {op.task_uid for op in queue.list_terminal_ops()}
         return pending, dead
 
+    def _daily_events(self, dates: List[date]) -> Iterable[_DailyEvent]:
+        # A regular activity may last up to 24 hours, so only the previous
+        # date can contribute an extra segment to the first visible column.
+        first = datetime.combine(dates[0], time.min)
+        days = [dates[0] - timedelta(days=1), *dates] if dates[0] > date.min else dates
+        for day in days:
+            for occurrence in self._daily.occurrences_for(day):
+                task = occurrence.task
+                if not task.show_in_calendar:
+                    continue
+                clock = parse_time(task.preferred_time)
+                start = datetime.combine(day, clock or time.min)
+                end = start + (timedelta(minutes=task.duration_minutes)
+                               if clock is not None else timedelta(days=1))
+                if end > first:
+                    yield _DailyEvent(occurrence, start, end, clock is None)
+
     def _block_row(self, block: CalendarEventBlock,
-                   tasks: Dict[str, Task], pending: set[str],
+                   tasks: Dict[str, Task | _DailyEvent], pending: set[str],
                    dead: set[str]) -> Dict[str, Any]:
         task = tasks[block.task_uid]
-        row = task_to_row(task, pending)
+        if isinstance(task, _DailyEvent):
+            daily = task.occurrence.task
+            row = {
+                "uid": task.uid,
+                "isDaily": True,
+                "dailyUid": daily.uid,
+                "dailyDate": task.start.date().isoformat(),
+                "title": daily.title,
+                "priority": 0,
+                "completed": task.occurrence.done,
+                "hasPendingSync": False,
+            }
+        else:
+            row = task_to_row(task, pending)
         time_text = "Весь день" if block.all_day else (
             f"{_format_minute(block.start_minute)}–{_format_minute(block.end_minute)}"
         )
-        state = "выполнено" if task.completed else "не выполнено"
-        if task.series_uid is not None:
+        state = "выполнено" if row["completed"] else "не выполнено"
+        if isinstance(task, _DailyEvent):
+            state += ", регулярное дело. Открыть в плане дня"
+        elif task.series_uid is not None:
             state += ", экземпляр локальной серии"
             if task.is_series_exception:
                 state += " (изменён отдельно)"
@@ -447,15 +493,16 @@ class CalendarViewModel(TaskActionsViewModel):
             "gridTimeLabel": time_text,
             "hasDeadLetter": task.uid in dead,
             "accessibleDescription": (
-                f"{task.title}, {block.day.strftime('%d.%m.%Y')}, "
+                f"{row['title']}, {block.day.strftime('%d.%m.%Y')}, "
                 f"{time_text}, {state}"
             ),
         })
         return row
 
     def _grid_rows(self) -> List[Dict[str, Any]]:
-        snapshot = self._calendar_tasks()
-        layout = layout_calendar_events(snapshot, self._visible_dates(), self._grid_config)
+        dates = self._visible_dates()
+        snapshot = [*self._calendar_tasks(), *self._daily_events(dates)]
+        layout = layout_calendar_events(snapshot, dates, self._grid_config)
         tasks = {task.uid: task for task in snapshot}
         pending, dead = self._sync_sets()
         today = self._now().date()
@@ -556,12 +603,17 @@ class CalendarViewModel(TaskActionsViewModel):
         minute = self._grid_config.visible_start_minute
         if day == now.date():
             minute = max(minute, round_up(now))
-        for task in self._tasks_for(day):
-            if task.is_all_day or task.start is None:
-                continue
-            if midnight + timedelta(minutes=minute + duration) <= task.start.replace(tzinfo=None):
+        busy = [
+            (task.start.replace(tzinfo=None), _task_end(task).replace(tzinfo=None))
+            for task in self._tasks_for(day)
+            if not task.is_all_day and task.start is not None
+        ]
+        busy.extend((event.start, event.end) for event in self._daily_events([day])
+                    if not event.is_all_day)
+        for start, end in sorted(busy):
+            if midnight + timedelta(minutes=minute + duration) <= start:
                 break
-            minute = max(minute, round_up(_task_end(task)))
+            minute = max(minute, round_up(end))
         if minute + duration <= self._grid_config.visible_end_minute:
             return _format_minute(minute)
         self.toastError.emit(f"В рабочие часы нет свободного интервала на {duration} мин.")
@@ -1180,7 +1232,7 @@ class CalendarViewModel(TaskActionsViewModel):
         result: List[str] = []
         for day in self._grid_rows():
             for event in day["allDayEvents"] + day["timedEvents"]:
-                if event["uid"] not in result:
+                if not event.get("isDaily") and event["uid"] not in result:
                     result.append(event["uid"])
         return result
 
@@ -1207,18 +1259,33 @@ class CalendarViewModel(TaskActionsViewModel):
             self.selectionChanged.emit()
             self._prune_selection()
 
+    @Slot(str)
+    def selectDailyDate(self, date_text: str) -> None:
+        # The Monday column can show a continuation from Sunday, outside
+        # work-week mode. Never apply Sunday's completion to Friday.
+        try:
+            day = date.fromisoformat(date_text)
+        except ValueError:
+            return
+        self.clearSelection()
+        if self._display_mode == DISPLAY_WORK_WEEK and day.weekday() > 4:
+            self.setDisplayMode(DISPLAY_WEEK)
+        self.selectDate(date_text)
+        self.setFilter(FILTER_DAILY)
+
     @Slot(str, result=bool)
     def toggleDailyCompleted(self, uid: str) -> bool:
         result = self._daily.toggle_completed(uid, self._selected_day())
         if result is None:
             return False
-        self.selectionChanged.emit()
+        self.refreshDaily()
         self.dailyMutated.emit()
         return True
 
     @Slot()
     def refreshDaily(self) -> None:
         self.selectionChanged.emit()
+        self.gridChanged.emit()
 
     @Slot()
     def refreshCurrentTime(self) -> None:

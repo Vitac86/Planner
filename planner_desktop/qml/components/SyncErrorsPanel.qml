@@ -8,6 +8,7 @@ ColumnLayout {
     id: panel
     property var vm
     property var settingsModel
+    readonly property bool dailyEditorOpen: !!dailyEditor.item && dailyEditor.item.visible
     signal seriesRequested()
     visible: !!vm && vm.hasErrors
     spacing: Theme.spacingMd
@@ -62,6 +63,12 @@ ColumnLayout {
         Layout.fillWidth: true
     }
 
+    Loader {
+        id: dailyEditor
+        active: false
+        sourceComponent: DailyTasksDialog { objectName: "syncDailyEditor" }
+    }
+
     Repeater {
         model: panel.vm ? panel.vm.rows : []
         delegate: Rectangle {
@@ -109,6 +116,7 @@ ColumnLayout {
                 }
                 Label {
                     text: errorCard.modelData.reason + " " + errorCard.modelData.hint
+                    textFormat: Text.PlainText
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
                     color: Theme.textSecondary
@@ -158,16 +166,28 @@ ColumnLayout {
                     spacing: Theme.spacingSm
 
                     AppButton {
-                        text: "Открыть задачу"
+                        objectName: "syncOpen_" + errorCard.modelData.operationId
+                        text: errorCard.modelData.dailyUid ? "Открыть регулярное дело" : "Открыть задачу"
                         visible: errorCard.modelData.canOpen
-                        onClicked: panel.vm.openTask(errorCard.modelData.taskUid)
+                        onClicked: {
+                            if (errorCard.modelData.dailyUid) {
+                                dailyEditor.active = true
+                                dailyEditor.item.openList()
+                                dailyEditor.item.startEdit(errorCard.modelData.dailyUid)
+                            } else panel.vm.openTask(errorCard.modelData.taskUid)
+                        }
                     }
                     AppButton {
                         text: "Повторить отправку"
                         visible: errorCard.modelData.canRetry
                         enabled: !!panel.vm && !panel.vm.busy
                                  && !!panel.settingsModel && panel.settingsModel.manualSyncEnabled
-                        onClicked: panel.vm.retryOperation(errorCard.modelData.operationId)
+                        onClicked: {
+                            if (errorCard.modelData.dailyUid)
+                                panel.vm.retryPublication(errorCard.modelData.dailyUid,
+                                                          errorCard.modelData.revision)
+                            else panel.vm.retryOperation(errorCard.modelData.operationId)
+                        }
                     }
                 }
             }
@@ -175,7 +195,8 @@ ColumnLayout {
     }
 
     Label {
-        text: "Удаления в Google остаются в очереди до успешной отправки."
+        visible: !!panel.vm && panel.vm.rows.some(row => !!row.dailyUid)
+        text: "Если опубликованное дело изменилось в Google, отключение публикации сохранит его там."
         font.pixelSize: Theme.fontCaption
         font.family: Theme.fontFamily
         color: Theme.textMuted

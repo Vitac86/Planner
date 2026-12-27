@@ -1,14 +1,6 @@
-"""Доменная модель ежедневной (повторяющейся) задачи нового десктопа.
+"""Регулярные пункты чек-листа. Отметки по датам всегда локальны.
 
-Локальная сущность: в Google Calendar не уходит и никогда не порождает
-Calendar-операций — это личный чек-лист «делаю по таким-то дням недели».
-Отдельна от обычной :class:`~planner_desktop.domain.task.Task`, потому что
-у неё нет одной даты: есть маска дней недели и отметки выполнения на
-конкретную дату.
-
-Модель — обычный dataclass без Qt/QML. Маска дней недели — 7 бит,
-бит ``i`` (0 = понедельник, как у ``date.weekday()``) означает «активна
-в этот день недели».
+Отображение в сетке и публикация расписания в Google включаются явно.
 """
 from __future__ import annotations
 
@@ -81,6 +73,12 @@ class DailyTask:
     # Тумбстоун: удаление помечается, чтобы отметки выполнения не осиротели
     # мгновенно и список оставался консистентным.
     deleted_at: Optional[datetime] = None
+    show_in_calendar: bool = False
+    google_sync: bool = False
+    duration_minutes: int = 30
+    calendar_pending: bool = False
+    calendar_error: str = ""
+    calendar_start: Optional[date] = None
 
     @property
     def is_deleted(self) -> bool:

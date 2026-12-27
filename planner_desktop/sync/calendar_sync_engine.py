@@ -78,6 +78,8 @@ from planner_desktop.domain.series_calendar_link import (
 from planner_desktop.domain.task import Task
 from planner_desktop.domain.task import utc_now
 from planner_desktop.sync import calendar_mapper, ordinary_events
+from planner_desktop.sync.daily_calendar_sync import pull_daily_master
+from planner_desktop.sync.daily_exceptions import apply_exception
 from planner_desktop.sync.sync_types import (
     CalendarEvent,
     CalendarPullStats,
@@ -230,8 +232,25 @@ class CalendarSyncEngine:
                 )
         batch = self._gateway.list_changes(self._store.get_sync_cursor())
         self.last_pull_stats = CalendarPullStats(total_events=len(batch.events))
+        daily_ids = self._store.daily.master_ids() if batch.events else set()
+        exceptions = []
         for event in batch.events:
+            if event.recurring_event_id in daily_ids:
+                exceptions.append(event)
+                continue
+            if event.id in daily_ids:
+                outcome = pull_daily_master(self._store.daily, event)
+                if outcome == "conflict":
+                    self.last_pull_stats.daily_conflicts += 1
+                elif outcome == "updated":
+                    self.last_pull_stats.daily_pulled += 1
+                continue
             self._apply_remote_event(event)
+        # The provider may deliver an exception before the corresponding
+        # schedule. Resolve it against the final schedule in this same batch.
+        for event in exceptions:
+            if apply_exception(self._store.daily, event):
+                self.last_pull_stats.daily_conflicts += 1
         self._store.set_sync_cursor(batch.next_cursor)
         return len(batch.events)
 
@@ -331,9 +350,39 @@ class CalendarSyncEngine:
             return
         self._store.set_state(
             "ordinary_base:" + event.id,
-            json.dumps({"etag": event.etag, "fields": ordinary_events.fields(event)},
+            json.dumps({"etag": event.etag, "fields": ordinary_events.fields(event),
+                        "updated": event.updated_at.isoformat() if event.updated_at else None},
                        ensure_ascii=False),
         )
+
+    def _ordinary_snapshot(self, task: Task) -> dict:
+        if not task.google_calendar_event_id or not task.google_calendar_etag:
+            return {}
+        saved = json.loads(self._store.get_state(
+            "ordinary_base:" + task.google_calendar_event_id) or "{}")
+        return saved if saved.get("etag") == task.google_calendar_etag else {}
+
+    @staticmethod
+    def _ordinary_local_fields(task: Task, base: dict) -> dict:
+        fields = ordinary_events.fields(calendar_mapper.task_to_event(task))
+        # An empty Google title has a local display fallback. Editing the
+        # time or description must not publish that fallback as a rename.
+        if base.get("summary") == "" and task.title == calendar_mapper.UNTITLED_EVENT:
+            fields["summary"] = ""
+        return fields
+
+    def _newer_than_last_google_version(self, event: CalendarEvent, task: Task) -> bool:
+        # SQLite stamps a pulled edit with this computer's clock. A later
+        # phone edit may predate that stamp. Compare server times only when
+        # both the ETag and all locally editable event fields still match.
+        if (not event.is_ordinary_event or not event.etag or not event.updated_at
+                or task.google_calendar_recurring_event_id or not task.start):
+            return False
+        saved = self._ordinary_snapshot(task)
+        base = saved.get("fields")
+        return bool(base and saved.get("updated")
+                    and event.updated_at > datetime.fromisoformat(saved["updated"])
+                    and self._ordinary_local_fields(task, base) == base)
 
     @staticmethod
     def _matches_insert(event: CalendarEvent, uid: str, reservation: dict) -> bool:
@@ -380,9 +429,8 @@ class CalendarSyncEngine:
 
     def _patch_ordinary(self, op: PendingOp, task: Task) -> CalendarEvent:
         event_id = task.google_calendar_event_id
-        saved = json.loads(self._store.get_state("ordinary_base:" + event_id) or "{}")
-        base = saved.get("fields", {}) if saved.get("etag") == task.google_calendar_etag else {}
-        desired = ordinary_events.fields(calendar_mapper.task_to_event(task))
+        base = self._ordinary_snapshot(task).get("fields", {})
+        desired = self._ordinary_local_fields(task, base)
         changes = ordinary_events.patch(ordinary_events.changed(base, desired))
         # An older local database may have only the ETag. It is still safe to
         # write conditionally, but not to guess the winner after a conflict.
@@ -402,7 +450,7 @@ class CalendarSyncEngine:
         if not current.etag or not current.is_ordinary_event:
             raise TerminalGatewayError("HTTP 412. Изменился тип события или нет версии Google.")
         changes, review = ordinary_events.reconcile(
-            base, ordinary_events.fields(calendar_mapper.task_to_event(task)), current,
+            base, self._ordinary_local_fields(task, base), current,
             json.loads(op.payload_json or "{}"),
         )
         if review:
@@ -487,7 +535,7 @@ class CalendarSyncEngine:
             # Политика №4: ничья — локальная версия остаётся.
             logger.debug("Ничья updated_at по задаче %s: оставляем локальную", task.uid)
             return
-        if event.updated_at > task.updated_at:
+        if event.updated_at > task.updated_at or self._newer_than_last_google_version(event, task):
             updated = calendar_mapper.apply_event_to_task(event, replace(task))
             if self._repository.apply_calendar_update(updated, task):
                 self._remember_event(event)

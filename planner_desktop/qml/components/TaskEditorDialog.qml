@@ -389,13 +389,13 @@ Dialog {
         })
     }
 
-    function openForCreate(prefillDateText) {
+    function openForCreate(prefillDateText, explicitUndated) {
         isEdit = false
         taskUid = ""
         recurringInstance = false
         _beginDraft({
             mode: (prefillDateText && prefillDateText.length > 0) ? "allday" : "none",
-            slotRequested: !!prefillDateText,
+            slotRequested: !!prefillDateText || !!explicitUndated,
             dateText: prefillDateText || "", durationText: _defaultDuration()
         }, "editor:new", "", true)
         open()
@@ -982,7 +982,8 @@ Dialog {
                     visible: taskEditorDialog.slotDiffers
                     variant: "secondary"
                     iconName: "calendar"
-                    text: visible && uiVm ? "Перенести черновик · " + uiVm.humanDate(taskEditorDialog._draftBaseData.dateText)
+                    text: taskEditorDialog._draftBaseData.mode === "none" ? "Убрать дату из черновика"
+                          : visible && uiVm ? "Перенести черновик · " + uiVm.humanDate(taskEditorDialog._draftBaseData.dateText)
                           + ", " + (taskEditorDialog._draftBaseData.timeText || "весь день") : ""
                     onClicked: taskEditorDialog.applyRequestedSlot()
                 }

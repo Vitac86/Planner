@@ -16,6 +16,7 @@ Rectangle {
     property bool suppressClick: false
     signal selectedRequested(string uid)
     signal editRequested(string uid)
+    signal dailyRequested(string uid, string dateText)
     signal dragStarted(string uid, string sourceKind)
     signal dragMoved(real x, real y, bool shift)
     signal dragFinished()
@@ -29,13 +30,25 @@ Rectangle {
     readonly property bool spacious: height >= 66 && width >= 92
     readonly property int priority: eventData.priority === undefined ? 0 : eventData.priority
     readonly property bool completed: eventData.completed === true
+    readonly property bool daily: eventData.isDaily === true
+
+    function activate(edit) {
+        if (daily)
+            dailyRequested(eventData.dailyUid, eventData.dailyDate)
+        else if (edit)
+            editRequested(eventData.uid)
+        else
+            selectedRequested(eventData.uid)
+    }
 
     radius: Math.min(Theme.radiusSmall, Math.max(4, height / 5))
     color: selected ? Theme.accentSoft
          : completed ? Theme.successSoft
+         : daily ? Theme.accentSoft
          : Theme.priorityBgColor(priority)
     border.color: selected ? Theme.accent
                 : completed ? Theme.successSoftBorder
+                : daily ? Theme.accent
                 : Theme.priorityColor(priority)
     border.width: selected ? 2 : 1
     opacity: completed ? 0.82 : 1.0
@@ -50,7 +63,8 @@ Rectangle {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         width: 4
-        color: block.completed ? Theme.success : Theme.priorityColor(block.priority)
+        color: block.completed ? Theme.success
+               : block.daily ? Theme.accent : Theme.priorityColor(block.priority)
     }
 
     ColumnLayout {
@@ -80,14 +94,16 @@ Rectangle {
                 Layout.minimumWidth: 0
             }
             AppIcon {
-                visible: block.eventData.isSeriesOccurrence === true
+                visible: (block.daily && block.width >= 54)
+                         || block.eventData.isSeriesOccurrence === true
                          || block.eventData.isRecurring === true
                 name: "repeat"
                 size: 11
                 color: block.eventData.isRecurring === true
                        ? Theme.textSecondary : Theme.accent
                 ToolTip.visible: seriesIconHover.hovered
-                ToolTip.text: block.eventData.isRecurring === true
+                ToolTip.text: block.daily ? "Регулярное дело"
+                              : block.eventData.isRecurring === true
                               ? "Серия Google"
                               : (block.eventData.isSeriesException === true
                                  ? "Локальная серия (экземпляр изменён)"
@@ -155,13 +171,14 @@ Rectangle {
     ToolTip.visible: eventHover.hovered && !block.dragActivated
     ToolTip.delay: 450
     ToolTip.text: (block.eventData.title || "") + " · " + (block.eventData.gridTimeLabel || "")
+                  + (block.daily ? "\nРегулярное дело · Открыть в плане дня" : "")
     MouseArea {
         id: bodyMouse
         anchors.fill: parent
         enabled: block.actionsEnabled
         acceptedButtons: Qt.LeftButton
         hoverEnabled: true
-        preventStealing: true
+        preventStealing: !block.daily
         property real pressX: 0
         property real pressY: 0
         onPressed: mouse => {
@@ -171,7 +188,7 @@ Rectangle {
             block.suppressClick = false
         }
         onPositionChanged: mouse => {
-            if (!pressed)
+            if (!pressed || block.daily)
                 return
             var dx = mouse.x - pressX
             var dy = mouse.y - pressY
@@ -200,10 +217,9 @@ Rectangle {
         }
         onClicked: if (!block.suppressClick) {
             block.forceActiveFocus()
-            block.selectedRequested(block.eventData.uid)
+            block.activate(false)
         }
-        onDoubleClicked: if (!block.suppressClick)
-            block.editRequested(block.eventData.uid)
+        onDoubleClicked: if (!block.suppressClick) block.activate(true)
     }
 
     CalendarResizeHandle {
@@ -212,7 +228,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         taskUid: block.eventData.uid || ""
-        enabled: block.actionsEnabled
+        enabled: block.actionsEnabled && !block.daily
         highlighted: block.selected || eventHover.hovered || block.activeFocus
         onResizeStarted: (uid, edge) => block.resizeStarted(uid, edge)
         onResizeMoved: (x, y, shift) => {
@@ -222,9 +238,9 @@ Rectangle {
         onResizeFinished: block.resizeFinished()
         onResizeCanceled: block.resizeCanceled()
     }
-    Keys.onReturnPressed: block.editRequested(block.eventData.uid)
-    Keys.onEnterPressed: block.editRequested(block.eventData.uid)
-    Keys.onSpacePressed: block.selectedRequested(block.eventData.uid)
+    Keys.onReturnPressed: block.activate(true)
+    Keys.onEnterPressed: block.activate(true)
+    Keys.onSpacePressed: block.activate(false)
 
     Rectangle {
         anchors.fill: parent
@@ -241,4 +257,5 @@ Rectangle {
     Accessible.name: eventData.title || "Событие календаря"
     Accessible.description: eventData.accessibleDescription || ""
     Accessible.focusable: actionsEnabled
+    Accessible.onPressAction: block.activate(false)
 }

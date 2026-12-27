@@ -61,7 +61,29 @@ ApplicationWindow {
         todayPage.dialogsOpen || calendarPage.dialogsOpen || historyPage.dialogsOpen
         || settingsPage.dialogsOpen || globalSearch.blocksWindow || syncErrorEditor.visible
         || syncErrorDeleteDialog.visible || shortcuts.visible
+    Popup {
+        id: updating
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        visible: typeof updateVm !== "undefined" && !!updateVm && updateVm.installing
+        modal: true
+        focus: true
+        closePolicy: Popup.NoAutoClose
+        padding: 24
+        width: Math.min(420, root.width - 48)
+        contentItem: ColumnLayout {
+            spacing: 16
+            Label {
+                Layout.fillWidth: true
+                text: updating.visible ? updateVm.message : ""
+                color: Theme.textPrimary
+                wrapMode: Text.WordWrap
+            }
+            ProgressBar { Layout.fillWidth: true; indeterminate: updating.visible }
+        }
+    }
     function _allow(name) {
+        if (updating.visible) return false
         return uiVm.allowShortcut(name, root._typingNow(), root.anyDialogOpen)
     }
     function _newTaskOnCurrentPage() {

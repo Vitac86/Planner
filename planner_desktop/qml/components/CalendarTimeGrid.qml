@@ -26,6 +26,7 @@ Item {
     signal dayOverviewRequested(int dayIndex)
     signal eventSelected(string uid, string dateText)
     signal eventEditRequested(string uid)
+    signal dailyRequested(string uid, string dateText)
     signal emptyTimeSelected(string dateText, int minute)
     signal emptyTimeActivated(string dateText, int minute)
     signal dragStarted(string uid, string sourceKind)
@@ -166,6 +167,7 @@ Item {
             grid.eventSelected(uid, dateText)
         }
         onEventEditRequested: uid => grid.eventEditRequested(uid)
+        onDailyRequested: (uid, dateText) => grid.dailyRequested(uid, dateText)
         onDragStarted: (uid, sourceKind) => grid.dragStarted(uid, sourceKind)
         onDragPointer: (uid, x, y, shift) => grid.updateInteractionPointer(x, y, shift)
         onDragFinished: grid.dragFinished()
@@ -268,6 +270,7 @@ Item {
                             grid.eventSelected(uid, modelData.dateText)
                         }
                         onEventEditRequested: uid => grid.eventEditRequested(uid)
+                        onDailyRequested: (uid, dateText) => grid.dailyRequested(uid, dateText)
                         selectedMinute: modelData.isSelected ? grid.selectedMinute : -1
                         onDragStarted: (uid, sourceKind) => grid.dragStarted(uid, sourceKind)
                         onDragPointer: function(uid, x, y, shift) {

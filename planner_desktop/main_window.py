@@ -54,6 +54,7 @@ from planner_desktop.usecases.tag_service import TagService
 from planner_desktop.usecases.template_service import TemplateService
 from planner_desktop.viewmodels.calendar_viewmodel import CalendarViewModel
 from planner_desktop.viewmodels.backup_viewmodel import BackupViewModel
+from planner_desktop.viewmodels.update_viewmodel import UpdateViewModel
 from planner_desktop.viewmodels.daily_tasks_viewmodel import DailyTasksViewModel
 from planner_desktop.viewmodels.date_rollover import DateRolloverMonitor
 from planner_desktop.viewmodels.history_viewmodel import HistoryViewModel
@@ -254,6 +255,8 @@ class MainWindow:
             occurrence_resolution_service=self.occurrence_resolution_service,
             series_conflict_service=self.series_conflict_service,
             remote_split_service=self.remote_split_service)
+        self.update_viewmodel = UpdateViewModel(
+            profile_dir, self.drafts_viewmodel, self.settings_viewmodel, self.backup_viewmodel)
         self.sync_errors_viewmodel = SyncErrorsViewModel(
             self.service,
             busy_provider=lambda: self.settings_viewmodel.syncBusy,
@@ -296,6 +299,10 @@ class MainWindow:
         # только *Changed — без mutated, поэтому петли нет.
         self.daily_viewmodel.mutated.connect(self.today_viewmodel.refreshDaily)
         self.daily_viewmodel.mutated.connect(self.calendar_viewmodel.refreshDaily)
+        self.daily_viewmodel.mutated.connect(self.history_viewmodel.refresh)
+        self.daily_viewmodel.mutated.connect(self.settings_viewmodel.refresh)
+        self.daily_viewmodel.mutated.connect(self.settings_viewmodel.scheduleAutoSync)
+        self.settings_viewmodel.tasksMutated.connect(self.daily_viewmodel.refresh)
         self.today_viewmodel.dailyMutated.connect(self.daily_viewmodel.refresh)
         self.today_viewmodel.dailyMutated.connect(self.calendar_viewmodel.refreshDaily)
         self.today_viewmodel.dailyMutated.connect(self.history_viewmodel.refresh)
@@ -315,6 +322,7 @@ class MainWindow:
         context.setContextProperty("prefsVm", self.preferences_viewmodel)
         context.setContextProperty("draftsVm", self.drafts_viewmodel)
         context.setContextProperty("backupVm", self.backup_viewmodel)
+        context.setContextProperty("updateVm", self.update_viewmodel)
         context.setContextProperty("undoVm", self.undo_viewmodel)
         context.setContextProperty("syncErrorsVm", self.sync_errors_viewmodel)
 

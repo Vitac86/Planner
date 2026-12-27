@@ -64,6 +64,17 @@ def smoke_test():
             raise RuntimeError("Cannot add a tagged task")
         if not window.settings_viewmodel.renameTag(tag["id"], "Проект"):
             raise RuntimeError("Cannot rename a tag")
+        if sys.platform == "win32":
+            from planner_upgrade import notify_when_ready
+            if not callable(notify_when_ready) or not window.update_viewmodel.canInstall:
+                raise RuntimeError("Portable updater is unavailable")
+        for title in ("Лимиты", "Размещение"):
+            if not window.daily_viewmodel.save("", title, "", True, 127, ""):
+                raise RuntimeError("Cannot add a regular task")
+        for row in vm.dailyTasks:
+            vm.toggleDaily(row["uid"])
+        if vm.dayProgress["done"] != 2 or vm.dayProgress["percent"] != 100:
+            raise RuntimeError("Wrong daily progress")
         repo = SQLiteTaskRepository(window.repository.db_path)
         try:
             if [t.tags for t in repo.list_all()] != [("Проект",)]:
@@ -84,7 +95,8 @@ def start():
         if check:
             return smoke_test()
         from planner_desktop.app import main
-        return main()
+        from planner_upgrade import notify_when_ready
+        return main(on_ready=notify_when_ready)
     except Exception:
         details = traceback.format_exc()
         if sys.stderr:

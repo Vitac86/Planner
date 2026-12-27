@@ -17,6 +17,7 @@ Item {
 
     signal eventSelected(string uid)
     signal eventEditRequested(string uid)
+    signal dailyRequested(string uid, string dateText)
     signal dragStarted(string uid, string sourceKind)
     signal dragPointer(string uid, real x, real y, bool shift)
     signal dragFinished()
@@ -87,6 +88,7 @@ Item {
             z: selected || activeFocus ? 5 : 3
             onSelectedRequested: uid => column.eventSelected(uid)
             onEditRequested: uid => column.eventEditRequested(uid)
+            onDailyRequested: (uid, dateText) => column.dailyRequested(uid, dateText)
             onDragStarted: (uid, sourceKind) => column.dragStarted(uid, sourceKind)
             onDragMoved: (x, y, shift) => {
                 var point = eventBlock.mapToItem(column, x, y)

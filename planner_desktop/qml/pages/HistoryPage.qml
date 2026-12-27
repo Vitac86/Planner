@@ -6,7 +6,7 @@ import "../components"
 import "../theme"
 
 // История: локальный журнал выполненного (разовые задачи + отметки
-// ежедневных), сгруппированный по датам. Фильтр диапазона (7 / 30 / всё),
+// регулярных), сгруппированный по датам. Фильтр диапазона (7 / 30 / всё),
 // пустые состояния, безопасные действия (вернуть разовую в работу, открыть
 // подробности в общем редакторе). Только локально, без сети.
 Item {
@@ -65,7 +65,7 @@ Item {
             title: "История"
             subtitle: historyVm.totalCount > 0
                       ? (historyVm.totalCount + " выполнено за выбранный период")
-                      : "Выполненные задачи и ежедневные дела"
+                      : "Выполненные задачи и регулярные дела"
             Layout.fillWidth: true
             stackActions: page.compact
 
@@ -168,7 +168,7 @@ Item {
                             Accessible.role: Accessible.ListItem
                             Accessible.name: modelData.title
                             Accessible.description: modelData.isDaily
-                                ? "Ежедневная запись истории, только чтение"
+                                ? "Регулярная запись истории, только чтение"
                                 : "Выполненная задача. Space возвращает в работу"
                             Accessible.focusable: !modelData.isDaily
                             Accessible.selected: selected
@@ -308,7 +308,7 @@ Item {
 
                                 Badge {
                                     visible: entry.modelData.isDaily
-                                    text: page.compact ? "ежедн." : "ежедневная"
+                                    text: page.compact ? "регул." : "регулярная"
                                     fg: Theme.accent
                                     bg: Theme.accentSoft
                                     Layout.alignment: Qt.AlignVCenter
@@ -435,7 +435,7 @@ Item {
     ConfirmDialog {
         id: confirmBulkDeleteDialog
         headerText: "Удалить выбранные задачи?"
-        message: "Удаление затронет только выбранные разовые задачи. Ежедневные строки истории никогда не входят в выбор."
+        message: "Удаление затронет только выбранные разовые задачи. Регулярные строки истории никогда не входят в выбор."
         onConfirmed: historyVm.bulkDelete()
         onClosed: page.restoreFocus()
     }

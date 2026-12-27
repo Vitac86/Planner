@@ -20,6 +20,7 @@ Item {
     signal eventSelected(string uid, string dateText)
     signal dayOverviewRequested(int dayIndex)
     signal eventEditRequested(string uid)
+    signal dailyRequested(string uid, string dateText)
     signal dragStarted(string uid, string sourceKind)
     signal dragPointer(string uid, real x, real y, bool shift)
     signal dragFinished()
@@ -146,6 +147,7 @@ Item {
                             id: chip
                             required property int index
                             property var eventData: dayLane.modelData.allDayEvents[index]
+                            readonly property bool daily: eventData.isDaily === true
                             objectName: "calendarAllDayEvent_" + (eventData.uid || "")
                             x: 4
                             y: lane.headerHeight + 4 + index * 30
@@ -155,15 +157,26 @@ Item {
                             color: lane.selectedUid === eventData.uid
                                    ? Theme.accentSoft
                                    : eventData.completed ? Theme.successSoft
+                                   : daily ? Theme.accentSoft
                                    : Theme.priorityBgColor(eventData.priority)
                             border.color: lane.selectedUid === eventData.uid
                                           ? Theme.accent
                                           : eventData.completed ? Theme.success
+                                          : daily ? Theme.accent
                                           : Theme.priorityColor(eventData.priority)
                             border.width: lane.selectedUid === eventData.uid ? 2 : 1
                             activeFocusOnTab: lane.actionsEnabled
                             property bool dragActivated: false
                             property bool suppressClick: false
+
+                            function activate(edit) {
+                                if (daily)
+                                    lane.dailyRequested(eventData.dailyUid, eventData.dailyDate)
+                                else if (edit)
+                                    lane.eventEditRequested(eventData.uid)
+                                else
+                                    lane.eventSelected(eventData.uid, dayLane.modelData.dateText)
+                            }
 
                             RowLayout {
                                 anchors.fill: parent
@@ -182,6 +195,12 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
                                 }
+                                AppIcon {
+                                    visible: chip.daily && chip.width >= 54
+                                    name: "repeat"
+                                    size: 11
+                                    color: chip.eventData.completed ? Theme.success : Theme.accent
+                                }
                                 Rectangle {
                                     visible: chip.eventData.hasPendingSync
                                              || chip.eventData.hasDeadLetter
@@ -196,11 +215,12 @@ Item {
                             ToolTip.visible: chipHover.hovered && !chip.dragActivated
                             ToolTip.delay: 450
                             ToolTip.text: chip.eventData.title
+                                          + (chip.daily ? "\nРегулярное дело · Открыть в плане дня" : "")
                             MouseArea {
                                 id: chipMouse
                                 anchors.fill: parent
                                 enabled: lane.actionsEnabled
-                                preventStealing: true
+                                preventStealing: !chip.daily
                                 property real pressX: 0
                                 property real pressY: 0
                                 onPressed: mouse => {
@@ -210,7 +230,7 @@ Item {
                                     chip.suppressClick = false
                                 }
                                 onPositionChanged: mouse => {
-                                    if (!pressed)
+                                    if (!pressed || chip.daily)
                                         return
                                     var dx = mouse.x - pressX
                                     var dy = mouse.y - pressY
@@ -244,22 +264,23 @@ Item {
                                 }
                                 onClicked: if (!chip.suppressClick) {
                                     chip.forceActiveFocus()
-                                    lane.eventSelected(chip.eventData.uid, dayLane.modelData.dateText)
+                                    chip.activate(false)
                                 }
-                                onDoubleClicked: if (!chip.suppressClick)
-                                    lane.eventEditRequested(chip.eventData.uid)
+                                onDoubleClicked: if (!chip.suppressClick) chip.activate(true)
                             }
-                            Keys.onReturnPressed: lane.eventEditRequested(chip.eventData.uid)
-                            Keys.onEnterPressed: lane.eventEditRequested(chip.eventData.uid)
-                            Keys.onSpacePressed: lane.eventSelected(chip.eventData.uid, dayLane.modelData.dateText)
+                            Keys.onReturnPressed: chip.activate(true)
+                            Keys.onEnterPressed: chip.activate(true)
+                            Keys.onSpacePressed: chip.activate(false)
                             Accessible.role: Accessible.Button
                             Accessible.name: chip.eventData.title
                             Accessible.description: chip.eventData.accessibleDescription
                             Accessible.focusable: lane.actionsEnabled
+                            Accessible.onPressAction: chip.activate(false)
                         }
                     }
 
                     Label {
+                        id: more
                         visible: dayLane.modelData.allDayEvents.length > lane.maxVisibleEvents
                         x: 7
                         y: lane.headerHeight + 6 + lane.maxVisibleEvents * 30
@@ -276,9 +297,16 @@ Item {
                         Accessible.role: Accessible.Button
                         Accessible.name: "Все задачи на " + dayLane.modelData.shortDate
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: lane.dayOverviewRequested(dayLane.modelData.dayIndex) }
-                        Keys.onReturnPressed: lane.dayOverviewRequested(dayLane.modelData.dayIndex)
-                        Keys.onSpacePressed: lane.dayOverviewRequested(dayLane.modelData.dayIndex)
+                        function showHidden() {
+                            var first = dayLane.modelData.allDayEvents[lane.maxVisibleEvents]
+                            if (first && first.isDaily)
+                                lane.dailyRequested(first.dailyUid, first.dailyDate)
+                            else
+                                lane.dayOverviewRequested(dayLane.modelData.dayIndex)
+                        }
+                        TapHandler { onTapped: more.showHidden() }
+                        Keys.onReturnPressed: more.showHidden()
+                        Keys.onSpacePressed: more.showHidden()
                     }
 
                     Rectangle {

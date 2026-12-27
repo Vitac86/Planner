@@ -239,6 +239,11 @@ def test_create_a_tag_on_a_multi_selection_without_any_existing_tags(tmp_path):
         click(visual("bulkOptions", toolbar))
         click(visual("bulkNewTagAction"))
         field = visual("bulkNewTagName", toolbar)
+        # Material restores focus after closing the animated menu.
+        for _ in range(50):
+            if field.hasActiveFocus():
+                break
+            QTest.qWait(15)
         assert field.hasActiveFocus()
         field.setProperty("text", "я" * 33)
         press(Qt.Key_Return)
@@ -300,3 +305,109 @@ def test_entry_point_closes_without_invalid_qml_bindings(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "app_desktop.db").is_file()
     assert "TypeError:" not in result.stderr and "ReferenceError:" not in result.stderr, result.stderr
+
+
+def test_day_progress_next_item_and_compact_regular_editor(tmp_path):
+    _run_interactions(tmp_path, """
+        from datetime import datetime
+        from planner_desktop.domain.task import Task
+
+        view.resize(1360, 900)
+        QTest.qWait(200)
+        now = datetime(2026, 7, 14, 8, 30)  # Tuesday
+        vm._now = lambda: now
+        calendar = window.calendar_viewmodel
+        calendar._now = lambda: now
+        calendar.goToToday()
+        monitor = window.date_rollover_monitor
+        monitor._today = lambda: now.date()
+        monitor.checkDate()
+        for title in ("Входящее 1", "Входящее 2"):
+            window.repository.add(Task(title=title))
+        vm.refresh()
+        manager = window.daily_viewmodel
+        assert manager.save("", "Лимиты", "", True, 31, "")
+        assert manager.save("", "Размещение", "", True, 127, "")
+        assert manager.save("", "Корт созвон", "", True, 4, "11:00")
+        call = next(row for row in manager.items if row["weekdaysMask"] == 4)
+        for item in vm.dailyTasks:
+            assert vm.toggleDaily(item["uid"])
+        QTest.qWait(100)
+        caption = find("dayProgressCaption")
+        assert caption.isVisible() and caption.property("text") == "Выполнено 2 из 2"
+        assert find("dayProgressPercent").property("text") == "100%"
+        assert vm.undatedCount == 2
+        click(find("manageDaily"))
+        QTest.qWait(100)
+        click(visual("regularEdit_" + call["uid"]))
+        view.resize(680, 560)
+        QTest.qWait(250)
+        assert find("todayPage").property("compact")
+        click(find("regularGoogle"))
+        assert find("regularGoogle").property("checked")
+        assert find("regularCalendar").property("checked")
+        assert find("regularDuration").isVisible()
+        click(find("regularCalendar"))
+        assert not find("regularGoogle").property("checked")
+        click(find("regularCalendar"))
+        find("regularDuration").setProperty("text", "45")
+        click(find("regularSubmit"))
+        assert not find("dailyTasksDialog").property("editing")
+        saved = manager.editorDataFor(call["uid"])
+        assert saved["showInCalendar"] and not saved["googleSync"]
+        assert saved["durationMinutes"] == 45 and saved["weekdaysMask"] == 4
+        segment, = calendar.gridDays[2]["timedEvents"]
+        assert segment["dailyUid"] == call["uid"] and segment["gridTimeLabel"] == "11:00–11:45"
+        assert vm.dayProgress["total"] == 2
+        press(Qt.Key_Escape)
+        wait_closed(find("dailyTasksDialog"))
+        view.resize(1360, 900)
+        QTest.qWait(200)
+
+        # Simulate a resumed window on Wednesday. Compare ordinary, regular,
+        # completed and past events using the same clock in the QML summary.
+        now += timedelta(days=1)
+        assert manager.save("", "Зарядка", "", True, 4, "9:00")
+        meeting = window.repository.add(Task(title="Встреча", start=now.replace(hour=10, minute=0)))
+        window.repository.add(Task(title="Ранний звонок", start=now.replace(hour=8, minute=0)))
+        monitor.checkDate()
+        QTest.qWait(120)
+        assert caption.property("text") == "Выполнено 0 из 6"
+        assert find("dayProgressPercent").property("text") == "0%"
+        summary = caption.parentItem()
+        while summary.property("now") is None:
+            summary = summary.parentItem()
+
+        def next_item():
+            value = summary.property("next")
+            return value.toVariant() if hasattr(value, "toVariant") else value
+
+        summary.setProperty("now", "08:30")
+        assert next_item()["title"] == "Зарядка" and next_item()["timeLabel"] == "09:00"
+        first_uid = next_item()["uid"]
+        click(next(obj for obj in summary.findChildren(QObject) if obj.property("text") == "Зарядка"))
+        assert find("dailyTasksDialog").property("editUid") == first_uid
+        press(Qt.Key_Escape)
+        wait_closed(find("dailyTasksDialog"))
+        assert vm.toggleDaily(first_uid)
+        assert next_item()["uid"] == meeting.uid
+        click(next(obj for obj in summary.findChildren(QObject) if obj.property("text") == "Встреча"))
+        assert find("todayEditorDialog").property("taskUid") == meeting.uid
+        press(Qt.Key_Escape)
+        wait_closed(find("todayEditorDialog"))
+        summary.setProperty("now", "10:01")
+        assert next_item()["uid"] == call["uid"]
+        calendar.selectDay(2)
+        assert calendar.toggleDailyCompleted(call["uid"])
+        assert not next_item()
+        assert caption.property("text") == "Выполнено 2 из 6"
+        assert find("dayProgressPercent").property("text") == "33%"
+        summary.setProperty("showStats", False)
+        summary.setProperty("now", "23:59")
+        assert not summary.isVisible()
+        now += timedelta(days=1)
+        assert manager.save("", "Четверг", "", True, 8, "23:59")
+        monitor.checkDate()
+        QTest.qWait(80)
+        assert summary.isVisible() and next_item()["title"] == "Четверг"
+    """)

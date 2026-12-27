@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 
 from planner_desktop.domain.task import utc_now
 from planner_desktop.sync.calendar_sync_engine import CalendarSyncEngine
+from planner_desktop.sync.daily_calendar_sync import publish_daily_tasks
 
 if TYPE_CHECKING:
     from planner_desktop.repositories import TaskRepository
@@ -110,6 +111,10 @@ class ManualSyncResult:
     error: str = ""
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
+    daily_pushed: int = 0
+    daily_pulled: int = 0
+    daily_errors: int = 0
+    daily_detached: int = 0
 
     @property
     def summary(self) -> str:
@@ -117,6 +122,14 @@ class ManualSyncResult:
         if not self.ok:
             return self.error or "Синхронизация не выполнена."
         parts = [f"отправлено {self.pushed}", f"получено {self.pulled}"]
+        if self.daily_pulled:
+            parts.append(f"получено расписаний из Google {self.daily_pulled}")
+        if self.daily_pushed:
+            parts.append(f"обновлено регулярных дел {self.daily_pushed}")
+        if self.daily_errors:
+            parts.append(f"ошибок синхронизации регулярных дел {self.daily_errors}")
+        if self.daily_detached:
+            parts.append(f"отключено без удаления в Google {self.daily_detached}")
         parts.extend([
             f"обычных событий {self.ordinary_events_pulled}",
             f"мастеров серий {self.recurring_masters_discovered}",
@@ -472,6 +485,7 @@ class ManualSyncService:
                 occurrence_result = CalendarSeriesOccurrenceSyncEngine(
                     occurrence_store, gateway
                 ).push_pending()
+            daily_result = publish_daily_tasks(store.daily, gateway)
             pushed = engine.push_pending()
             pulled = engine.pull_remote_changes()
         except Exception as exc:
@@ -513,9 +527,14 @@ class ManualSyncService:
             ok=True,
             pushed=(
                 pushed
+                + daily_result.pushed
                 + (series_result.pushed if series_result else 0)
                 + (occurrence_result.pushed if occurrence_result else 0)
             ),
+            daily_pushed=daily_result.pushed,
+            daily_pulled=engine.last_pull_stats.daily_pulled,
+            daily_errors=daily_result.failed + engine.last_pull_stats.daily_conflicts,
+            daily_detached=daily_result.detached,
             pulled=pulled,
             ordinary_events_pulled=engine.last_pull_stats.ordinary_events,
             recurring_masters_discovered=engine.last_pull_stats.recurring_masters,

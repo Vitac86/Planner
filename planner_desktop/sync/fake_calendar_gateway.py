@@ -211,16 +211,43 @@ class FakeCalendarGateway:
         self._record_change(event)
         return replace(event)
 
-    def delete_event(self, event_id: str) -> None:
+    def delete_event(self, event_id: str, *, expected_etag: Optional[str] = None) -> None:
         self.write_call_count += 1
         self._maybe_fail()
         event = self._events.get(event_id)
         if event is None or event.is_cancelled:
             return  # идемпотентность: уже отсутствует/отменено — не ошибка
+        if expected_etag and expected_etag != event.etag:
+            raise EventVersionChanged("HTTP 412")
         event.status = EVENT_STATUS_CANCELLED
         self._bump_etag(event)
         event.updated_at = self._tick()
         self._record_change(event)
+
+    def write_daily_master(
+        self, event: CalendarEvent, *, expected_etag: Optional[str] = None,
+    ) -> CalendarEvent:
+        self.write_call_count += 1
+        self._maybe_fail()
+        if not event.id or not event.is_recurring_master:
+            raise TerminalGatewayError("Не задан мастер расписания.")
+        current = self._events.get(event.id)
+        if expected_etag is None:
+            if current is not None:
+                raise EventAlreadyExists("HTTP 409")
+        elif current is None or current.is_cancelled or current.etag != expected_etag:
+            raise EventVersionChanged("HTTP 412")
+        private = dict(current.private_extended_properties) if current else {}
+        private.update(event.private_extended_properties)
+        stored = replace(
+            event, etag=expected_etag, updated_at=self._tick(),
+            description=current.description if current else "",
+            private_extended_properties=private,
+        )
+        self._bump_etag(stored)
+        self._events[event.id] = stored
+        self._record_change(stored)
+        return deepcopy(stored)
 
     # ---- explicit recurring-master contract ---------------------------------
 
