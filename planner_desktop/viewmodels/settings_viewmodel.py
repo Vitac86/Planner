@@ -42,8 +42,8 @@ from planner_desktop.viewmodels.auto_sync import AutoSyncScheduler
 logger = logging.getLogger(__name__)
 
 APP_MODE_TEXT = (
-    "Десктоп на PySide6 + Qt Quick/QML — единственная поддерживаемая "
-    "версия Planner. Запуск: run_desktop.py (или start_planner.bat)."
+    "Задачи и настройки хранятся на этом компьютере. "
+    "Для синхронизации с календарём подключите Google."
 )
 SYNC_NOTE_TEXT = (
     "После подключения Google изменения отправляются автоматически через "
@@ -87,6 +87,8 @@ class SettingsViewModel(QObject):
     tasksMutated = Signal()  # pull мог создать/изменить задачи — освежить страницы
     toastMessage = Signal(str)
     tagStateChanged = Signal()
+    tagActionChanged = Signal()
+    tagNameChanged = Signal(str, str)
     templateStateChanged = Signal()
     externalSeriesStateChanged = Signal()
     seriesLinksStateChanged = Signal()
@@ -296,6 +298,9 @@ class SettingsViewModel(QObject):
     def _sync_automatically(self) -> None:
         if self.autoSyncEnabled and self.manualSyncEnabled:
             self._start_sync(automatic=True)
+        elif self.autoSyncEnabled:
+            # The profile token may have been removed outside a running app.
+            self.syncStateChanged.emit()
 
     # ---- сводка последнего синка ----------------------------------------------------
 
@@ -917,11 +922,11 @@ class SettingsViewModel(QObject):
     def tagCount(self) -> int:
         return len(self.tags)
 
-    @Property(bool, notify=tagStateChanged)
+    @Property(bool, notify=tagActionChanged)
     def tagBusy(self) -> bool:
         return self._tag_busy
 
-    @Property(str, notify=tagStateChanged)
+    @Property(str, notify=tagActionChanged)
     def tagError(self) -> str:
         return self._tag_error
 
@@ -934,43 +939,47 @@ class SettingsViewModel(QObject):
 
     @Slot(int, str, result=bool)
     def renameTag(self, tag_id: int, name: str) -> bool:
-        return self._tag_action(
-            lambda: self._tags.rename(tag_id, name) if self._tags is not None else None,
-            "Тег переименован",
-        )
+        def rename():
+            old = self._tags.repository.get(tag_id)
+            updated = self._tags.rename(tag_id, name)
+            self.tagNameChanged.emit(old.name, updated.name)
+        return self._tag_action(rename, "Тег переименован")
 
     @Slot(int, result=bool)
     def deleteTag(self, tag_id: int) -> bool:
-        return self._tag_action(
-            lambda: self._tags.delete(tag_id) if self._tags is not None else None,
-            "Тег удалён; задачи сохранены",
-        )
+        def delete():
+            old = self._tags.repository.get(tag_id)
+            if not old or not self._tags.delete(tag_id):
+                raise ValueError("Тег уже удалён.")
+            self.tagNameChanged.emit(old.name, "")
+        return self._tag_action(delete, "Тег удалён. Задачи сохранены")
 
     @Slot()
     def clearTagError(self) -> None:
         if self._tag_error:
             self._tag_error = ""
-            self.tagStateChanged.emit()
+            self.tagActionChanged.emit()
 
     def _tag_action(self, operation, success_message: str) -> bool:
         if self._tag_busy:
             return False
         if self._tags is None:
             self._tag_error = "Сервис тегов недоступен."
-            self.tagStateChanged.emit()
+            self.tagActionChanged.emit()
             return False
         self._tag_busy = True
-        self.tagStateChanged.emit()
+        self.tagActionChanged.emit()
         try:
             operation()
+            self._tag_error = ""
         except Exception as exc:
             self._tag_error = str(exc)
             return False
         finally:
             self._tag_busy = False
-            self.tagStateChanged.emit()
-        self._tag_error = ""
+            self.tagActionChanged.emit()
         self.tagStateChanged.emit()
+        self.templateStateChanged.emit()
         self.stateChanged.emit()
         self.tasksMutated.emit()
         self.toastMessage.emit(success_message)
@@ -1272,7 +1281,7 @@ class SettingsViewModel(QObject):
             f"Путь БД: {self.dbPath}",
             f"Версия схемы: {self.schemaVersion}",
             f"Задач (активных): {self.taskCount}",
-            f"Ежедневных задач: {self.dailyTaskCount}",
+            f"Регулярных задач: {self.dailyTaskCount}",
             f"Операций в очереди: {self.pendingOpsCount} "
             f"(create {breakdown.get('create', 0)}, "
             f"update {breakdown.get('update', 0)}, "

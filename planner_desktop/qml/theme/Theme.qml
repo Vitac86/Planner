@@ -8,39 +8,39 @@ QtObject {
     readonly property string fontFamily: "Segoe UI"
 
     // ---- фон и поверхности ----
-    readonly property color background: "#F1F3F8"
-    readonly property color backgroundAlt: "#EAEDF4"   // низ фонового градиента
+    readonly property color background: "#F6F7FB"
+    readonly property color backgroundAlt: "#F3F5FA"   // низ фонового градиента
     readonly property color surface: "#FFFFFF"
     readonly property color surfaceMuted: "#F7F8FC"     // мягкая внутренняя поверхность
-    readonly property color surfaceHover: "#F4F6FB"
-    readonly property color surfacePressed: "#ECEFF7"
-    readonly property color border: "#E6E8F0"
-    readonly property color borderStrong: "#D3D8E5"
+    readonly property color surfaceHover: "#F4F5FE"
+    readonly property color surfacePressed: "#EDF0F7"
+    readonly property color border: "#E0E4EF"
+    readonly property color borderStrong: "#C7CDDE"
 
     // ---- текст ----
-    readonly property color textPrimary: "#1B2030"
-    readonly property color textSecondary: "#565D72"
-    readonly property color textMuted: "#98A0B5"
+    readonly property color textPrimary: "#1C233A"
+    readonly property color textSecondary: "#49536C"
+    readonly property color textMuted: "#65718A"
     readonly property color textOnAccent: "#FFFFFF"
 
     // ---- акцент (индиго) ----
-    readonly property color accent: "#4F6BED"
-    readonly property color accentHover: "#4360DC"
-    readonly property color accentPressed: "#3A55C8"
-    readonly property color accentGradTop: "#5A75F0"
-    readonly property color accentGradBottom: "#4560E4"
-    readonly property color accentSoft: "#ECF0FE"
-    readonly property color accentSoftHover: "#E1E8FE"
-    readonly property color accentSoftBorder: "#D4DCFB"
+    readonly property color accent: "#5147DB"
+    readonly property color accentHover: "#443AC9"
+    readonly property color accentPressed: "#352EAB"
+    readonly property color accentGradTop: "#7767FA"
+    readonly property color accentGradBottom: "#4940D2"
+    readonly property color accentSoft: "#EFEEFF"
+    readonly property color accentSoftHover: "#E7E5FF"
+    readonly property color accentSoftBorder: "#D7D3FF"
 
     // ---- статусы ----
-    readonly property color danger: "#E0454D"
-    readonly property color dangerHover: "#CC3A42"
+    readonly property color danger: "#C43B4F"
+    readonly property color dangerHover: "#B32B3F"
     readonly property color dangerSoft: "#FDECED"
-    readonly property color success: "#2E9E5B"
+    readonly property color success: "#108462"
     readonly property color successSoft: "#E7F6EC"
     readonly property color successSoftBorder: "#C6E9D2"
-    readonly property color warningText: "#9A7418"
+    readonly property color warningText: "#885D0F"
     readonly property color warningSoft: "#FDF3DE"
     readonly property color warningSoftBorder: "#F1E2B0"
 
@@ -62,12 +62,12 @@ QtObject {
     readonly property int shadowBlurMax: 48
     // мягкая покоящаяся карточка
     readonly property real elevCardBlur: 0.34
-    readonly property real elevCardOpacity: 0.10
-    readonly property int elevCardY: 4
+    readonly property real elevCardOpacity: 0.045
+    readonly property int elevCardY: 2
     // выделенное состояние / hover
     readonly property real elevHoverBlur: 0.48
-    readonly property real elevHoverOpacity: 0.18
-    readonly property int elevHoverY: 10
+    readonly property real elevHoverOpacity: 0.09
+    readonly property int elevHoverY: 3
     // диалоги / поповеры
     readonly property real elevDialogBlur: 0.62
     readonly property real elevDialogOpacity: 0.30
@@ -83,11 +83,11 @@ QtObject {
     readonly property int fontBody: 14
     readonly property int fontSubtitle: 15
     readonly property int fontTitle: 20
-    readonly property int fontDisplay: 26
+    readonly property int fontDisplay: 28
 
     // ---- приоритеты (уровни и цвета — как в core/priorities.py старого app) ----
     readonly property var priorityNames: ["Без приоритета", "Низкий", "Средний", "Высокий"]
-    readonly property var priorityFg: ["#64748B", "#0EA5E9", "#F59E0B", "#EF4444"]
+    readonly property var priorityFg: ["#64748B", "#126C9C", "#98600B", "#BC354A"]
     readonly property var priorityBg: ["#EEF1F6", "#E4F3FD", "#FEF3D6", "#FDE7E7"]
 
     function clampPriority(p) {

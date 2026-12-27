@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Optional
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from planner_desktop.domain import scheduling
-from planner_desktop.domain.commands import TaskEditorCommand
+from planner_desktop.domain.commands import TaskEditorCommand, parse_time
 from planner_desktop.domain.recurrence import (
     SeriesEditScope,
     SeriesSchedule,
@@ -855,15 +855,31 @@ class TaskActionsViewModel(QObject):
         self._notify_mutation("Сохранено")
         return True
 
+    @Slot(str, bool, result=bool)
+    def setTrackOverdue(self, uid: str, value: bool) -> bool:
+        try:
+            task = self._service.get_task(uid)
+            if not task or not task.google_calendar_event_id:
+                raise ValueError("Задача больше не связана с событием.")
+            if not self._service.repository.set_track_overdue(uid, value):
+                raise ValueError("Не удалось изменить отслеживание срока.")
+        except Exception as exc:
+            self.selectedTaskChanged.emit()
+            self.toastError.emit(str(exc))
+            return False
+        self._notify_mutation("Просрочка учитывается" if value else "Просрочка не учитывается")
+        return True
+
     @Slot(str, result="QVariantMap")
     def createTag(self, name: str) -> Dict[str, Any]:
         tag_service = getattr(self._service, "tag_service", None)
         if tag_service is None:
             return {"ok": False, "error": "Сервис тегов недоступен."}
         try:
-            tag = tag_service.create(name)
+            tag = tag_service.get_or_create(name)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+        self.selectedTaskChanged.emit()
         self.tasksMutated.emit()
         return {"ok": True, "id": tag.id, "name": tag.name, "error": ""}
 
@@ -920,10 +936,12 @@ class TaskActionsViewModel(QObject):
     @Slot(result="QVariantMap")
     def newScheduledDefaults(self) -> Dict[str, Any]:
         """Заготовка «новой запланированной задачи» (Ctrl+Shift+N)."""
-        result = scheduling.new_scheduled_defaults(self._now())
+        now = self._now()
+        result = scheduling.new_scheduled_defaults(now)
         return {
             "ok": result.ok,
             "mode": result.mode,
+            "todayText": now.date().isoformat(),
             "dateText": result.date_text,
             "timeText": result.time_text,
             "error": result.error,
@@ -956,6 +974,8 @@ class TaskActionsViewModel(QObject):
             enabled = not recurring
             if item["id"] == scheduling.PRESET_PLUS_HOUR:
                 enabled = enabled and timed
+            elif item["id"] == scheduling.PRESET_EVENING:
+                enabled = enabled and not self._service.is_multi_day_all_day(task)
             elif item["id"] == scheduling.PRESET_UNSCHEDULE:
                 enabled = enabled and scheduled
             actions.append({**item, "enabled": enabled})
@@ -1008,6 +1028,9 @@ class TaskActionsViewModel(QObject):
             if recurring:
                 enabled = False
             if item["id"] == scheduling.SNOOZE_UNSCHEDULE and task.start is None:
+                enabled = False
+            if (item["id"] == scheduling.SNOOZE_LATER_TODAY
+                    and self._service.is_multi_day_all_day(task)):
                 enabled = False
             actions.append({**item, "enabled": enabled})
         return actions
@@ -1147,11 +1170,8 @@ class TaskActionsViewModel(QObject):
         is_all_day = bool(payload.get("isAllDay"))
         local_time = None
         if not is_all_day:
-            try:
-                local_time = datetime.strptime(
-                    str(payload.get("timeText") or "").strip(), "%H:%M"
-                ).time()
-            except ValueError:
+            local_time = parse_time(str(payload.get("timeText") or ""))
+            if local_time is None:
                 return None
         duration_text = str(payload.get("durationText") or "").strip()
         duration = None

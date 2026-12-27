@@ -1,13 +1,10 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Effects
 
 import "../theme"
 
-// Карточка задачи: галочка, полоса приоритета, заголовок, превью заметки,
-// бейджи времени/синка и действия (редактировать/удалить). Тень лежит на
-// фоновом прямоугольнике, контент — поверх и остаётся чётким.
+// Карточка задачи с меню действий по правому клику или кнопке.
 // Используется и на «Сегодня», и в «Календаре».
 Item {
     id: card
@@ -19,6 +16,15 @@ Item {
     property bool isAllDay: false
     property int priority: 0
     property bool completed: false
+    property bool overdue: false
+    property bool offerToday: false
+    property bool allowFocus: false
+    property bool allowSnooze: true
+    property bool multiSelection: false
+    signal planTodayRequested(string uid)
+    signal focusRequested(string title)
+    signal bulkDeleteRequested()
+
     property bool hasPendingSync: false
     property bool isLinked: false
     property bool isScheduled: false
@@ -33,21 +39,18 @@ Item {
 
     property bool hovered: hoverHandler.hovered
     property bool selected: false
-    readonly property bool keyboardFocusWithin: card.activeFocus
-        || check.activeFocus || snoozeButton.activeFocus
-        || duplicateButton.activeFocus || editButton.activeFocus || deleteButton.activeFocus
-
     signal toggled(string uid)
     signal editRequested(string uid)
+    signal tagsRequested(string uid)
     signal deleteRequested(string uid)
     signal selectRequested(string uid)
     signal selectionRequested(string uid, bool ctrl, bool shift)
-    signal snoozeRequested(string uid)
+    signal snoozeRequested(string uid, Item anchor)
     signal duplicateRequested(string uid)
     signal tagClicked(string name)
 
-    implicitHeight: Math.max(content.implicitHeight + 24, 60)
-    activeFocusOnTab: actionsEnabled
+    implicitHeight: Math.max(content.implicitHeight + 24, 62)
+    activeFocusOnTab: true
 
     Accessible.role: Accessible.ListItem
     Accessible.name: title
@@ -74,8 +77,9 @@ Item {
         } else if (event.key === Qt.Key_Space) {
             card.toggled(card.uid)
             event.accepted = true
-        } else if (event.key === Qt.Key_Delete) {
-            card.deleteRequested(card.uid)
+        } else if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
+            if (card.multiSelection && card.selected) card.bulkDeleteRequested()
+            else card.deleteRequested(card.uid)
             event.accepted = true
         }
     }
@@ -93,30 +97,46 @@ Item {
         Behavior on color { ColorAnimation { duration: 110 } }
         Behavior on border.color { ColorAnimation { duration: 110 } }
 
-        layer.enabled: true
-        layer.effect: MultiEffect {
-            shadowEnabled: true
-            shadowColor: Theme.shadowColor
-            blurMax: Theme.shadowBlurMax
-            shadowBlur: card.hovered ? Theme.elevHoverBlur : Theme.elevCardBlur
-            shadowVerticalOffset: card.hovered ? Theme.elevHoverY : Theme.elevCardY
-            shadowOpacity: card.hovered ? Theme.elevHoverOpacity : Theme.elevCardOpacity
-            autoPaddingEnabled: true
-            Behavior on shadowBlur { NumberAnimation { duration: 130 } }
-            Behavior on shadowOpacity { NumberAnimation { duration: 130 } }
+    }
+
+    AppMenu {
+        id: actions
+        objectName: "taskActionsMenu"
+        width: 228
+        MenuItem { text: "Изменить"; onTriggered: card.editRequested(card.uid) }
+        MenuItem {
+            objectName: "taskTagsAction"
+            text: "Изменить теги…"
+            onTriggered: card.tagsRequested(card.uid)
         }
+        MenuItem {
+            visible: card.allowFocus && !card.completed
+            height: visible ? implicitHeight : 0
+            text: "Начать фокус"
+            onTriggered: card.focusRequested(card.title)
+        }
+        MenuItem {
+            visible: card.allowSnooze
+            height: visible ? implicitHeight : 0
+            text: "Перенести…"
+            onTriggered: card.snoozeRequested(card.uid, moreButton)
+        }
+        MenuItem { text: "Дублировать"; onTriggered: card.duplicateRequested(card.uid) }
+        MenuSeparator {}
+        MenuItem { text: "Удалить…"; onTriggered: card.deleteRequested(card.uid) }
     }
 
     HoverHandler { id: hoverHandler }
     MouseArea {
         anchors.fill: parent
-        acceptedButtons: Qt.LeftButton
+        enabled: card.actionsEnabled
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         propagateComposedEvents: true
         // Одиночный клик выделяет карточку (детали в инспекторе справа),
         // двойной — быстрый путь в редактор.
         onClicked: mouse => {
+            if (mouse.button === Qt.RightButton) { actions.popup(mouse.x, mouse.y); return }
             card.forceActiveFocus()
-            card.selectRequested(card.uid)
             card.selectionRequested(
                 card.uid,
                 (mouse.modifiers & Qt.ControlModifier) !== 0,
@@ -141,20 +161,22 @@ Item {
         // ---- кастомная галочка выполнения ----
         Rectangle {
             id: check
+            objectName: "toggleTask_" + card.uid
             Layout.alignment: Qt.AlignVCenter
-            implicitWidth: 22
-            implicitHeight: 22
-            radius: 7
+            implicitWidth: 21
+            implicitHeight: 21
+            radius: 11
             color: card.completed ? Theme.success : "transparent"
             border.color: card.completed ? Theme.success
                         : checkHover.hovered ? Theme.accent : Theme.borderStrong
             border.width: card.completed ? 0 : 1.6
-            activeFocusOnTab: card.actionsEnabled
+            activeFocusOnTab: true
 
             Accessible.role: Accessible.CheckBox
             Accessible.name: card.completed
                              ? "Снять отметку выполнения: " + card.title
                              : "Отметить выполненной: " + card.title
+            Accessible.onPressAction: if (card.actionsEnabled) card.toggled(card.uid)
             Accessible.checked: card.completed
             Accessible.checkable: true
             Accessible.focusable: card.actionsEnabled
@@ -203,72 +225,60 @@ Item {
             }
         }
 
-        // цветная полоса приоритета
-        Rectangle {
-            visible: card.priority > 0
-            width: 3
-            radius: 2
-            Layout.fillHeight: true
-            Layout.topMargin: 3
-            Layout.bottomMargin: 3
-            color: Theme.priorityColor(card.priority)
-        }
-
         ColumnLayout {
             spacing: 4
             Layout.fillWidth: true
-            opacity: card.completed ? 0.55 : 1.0
+            Layout.minimumWidth: 60
+            opacity: card.completed ? 0.85 : 1.0
             Behavior on opacity { NumberAnimation { duration: 150 } }
 
             Label {
                 text: card.title
-                font.pixelSize: Theme.fontBody
+                textFormat: Text.PlainText
+                font.pixelSize: Theme.fontSubtitle
                 font.family: Theme.fontFamily
-                font.weight: Font.Medium
+                font.weight: Font.DemiBold
                 font.strikeout: card.completed
                 color: card.completed ? Theme.textMuted : Theme.textPrimary
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
 
-            RowLayout {
-                spacing: Theme.spacingSm
-                visible: card.priority > 0 || card.notes.length > 0
+            Label {
+                text: card.notes
+                textFormat: Text.PlainText
+                visible: card.notes.length > 0
+                font.pixelSize: Theme.fontCaption
+                font.family: Theme.fontFamily
+                color: Theme.textMuted
+                elide: Text.ElideRight
+                maximumLineCount: 1
                 Layout.fillWidth: true
-
-                PriorityPill { priority: card.priority }
-
-                Label {
-                    text: card.notes
-                    visible: card.notes.length > 0
-                    font.pixelSize: Theme.fontCaption
-                    font.family: Theme.fontFamily
-                    color: Theme.textMuted
-                    elide: Text.ElideRight
-                    maximumLineCount: 1
-                    Layout.fillWidth: true
-                }
             }
 
             Flow {
                 Layout.fillWidth: true
                 spacing: Theme.spacingXs
-                visible: card.tags && card.tags.length > 0
+                visible: card.priority > 0 || (card.tags && card.tags.length > 0)
+                PriorityPill { priority: card.priority }
 
                 Repeater {
                     model: card.tags || []
                     delegate: TagChip {
                         required property var modelData
                         name: String(modelData)
+                        implicitHeight: 22
                         compact: true
                         onClicked: name => card.tagClicked(name)
                     }
                 }
                 TagChip {
                     visible: card.tagOverflow > 0
+                    implicitHeight: 22
                     name: "+" + card.tagOverflow
                     compact: true
                     Accessible.name: "Ещё тегов: " + card.tagOverflow
+                    onClicked: card.tagsRequested(card.uid)
                 }
             }
         }
@@ -283,103 +293,38 @@ Item {
 
         Badge {
             text: card.timeLabel
-            fg: card.isAllDay ? Theme.success : Theme.accent
-            bg: card.isAllDay ? Theme.successSoft : Theme.accentSoft
+            fg: card.overdue ? Theme.danger : card.isAllDay ? Theme.success : Theme.accent
+            bg: card.overdue ? Theme.dangerSoft : card.isAllDay ? Theme.successSoft : Theme.accentSoft
             Layout.alignment: Qt.AlignVCenter
         }
 
-        Rectangle {
-            visible: card.hasPendingSync
-            Layout.alignment: Qt.AlignVCenter
-            implicitHeight: 22
-            implicitWidth: syncRow.implicitWidth + 16
-            radius: height / 2
-            color: Theme.warningSoft
-            border.color: Theme.warningSoftBorder
-            border.width: 1
-            ToolTip.visible: syncHover.hovered
-            ToolTip.text: "Изменения ожидают отправки в Google Calendar"
-
-            Row {
-                id: syncRow
-                anchors.centerIn: parent
-                spacing: 4
-                AppIcon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    name: "refresh"; size: 12; color: Theme.warningText
-                }
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Синк"
-                    font.pixelSize: Theme.fontCaption - 1
-                    font.family: Theme.fontFamily
-                    font.weight: Font.DemiBold
-                    color: Theme.warningText
-                }
-            }
-            HoverHandler { id: syncHover }
+        AppIcon {
+            visible: card.hasPendingSync || card.isLinked
+            size: 16
+            name: card.hasPendingSync ? "refresh" : "link"
+            color: card.hasPendingSync ? Theme.warningText : Theme.textMuted
+            ToolTip.visible: statusHover.hovered
+            ToolTip.text: card.hasPendingSync ? "Ожидает отправки в Google Calendar"
+                                              : "Связано с Google Calendar"
+            HoverHandler { id: statusHover }
         }
-
-        Rectangle {
-            visible: card.isLinked && !card.hasPendingSync
-            Layout.alignment: Qt.AlignVCenter
-            implicitWidth: 26
-            implicitHeight: 22
-            radius: height / 2
-            color: Theme.surfacePressed
-            ToolTip.visible: linkHover.hovered
-            ToolTip.text: "Связано с событием Google Calendar"
-            AppIcon {
-                anchors.centerIn: parent
-                name: "link"
-                color: Theme.textSecondary
-                size: 14
-            }
-            HoverHandler { id: linkHover }
+        AppButton {
+            visible: card.offerToday && !card.completed && !card.isRecurring
+                     && !card.isSeriesOccurrence && card.width > 500
+            objectName: "moveToToday"
+            text: "На сегодня"
+            variant: "ghost"
+            leftPadding: 6
+            enabled: card.actionsEnabled
+            onClicked: card.planTodayRequested(card.uid)
         }
-
-        RowLayout {
-            spacing: 2
-            Layout.alignment: Qt.AlignVCenter
-            opacity: (card.hovered || card.keyboardFocusWithin) ? 1.0 : 0.0
-            Behavior on opacity { NumberAnimation { duration: 130 } }
-
-            IconButton {
-                id: snoozeButton
-                iconName: "snooze"
-                tip: "Перенести…"
-                hoverGlyphColor: Theme.accent
-                hoverBg: Theme.accentSoft
-                enabled: card.actionsEnabled
-                onClicked: card.snoozeRequested(card.uid)
-            }
-            IconButton {
-                id: duplicateButton
-                iconName: "plus"
-                tip: "Дублировать"
-                hoverGlyphColor: Theme.accent
-                hoverBg: Theme.accentSoft
-                enabled: card.actionsEnabled
-                onClicked: card.duplicateRequested(card.uid)
-            }
-            IconButton {
-                id: editButton
-                iconName: "edit"
-                tip: "Редактировать"
-                hoverGlyphColor: Theme.accent
-                hoverBg: Theme.accentSoft
-                enabled: card.actionsEnabled
-                onClicked: card.editRequested(card.uid)
-            }
-            IconButton {
-                id: deleteButton
-                iconName: "trash"
-                tip: "Удалить"
-                hoverGlyphColor: Theme.danger
-                hoverBg: Theme.dangerSoft
-                enabled: card.actionsEnabled
-                onClicked: card.deleteRequested(card.uid)
-            }
+        IconButton {
+            id: moreButton
+            objectName: "taskMore"
+            iconName: "more"
+            tip: "Действия с задачей"
+            enabled: card.actionsEnabled
+            onClicked: actions.popup(this, width - actions.width, height + 4)
         }
     }
 }

@@ -67,6 +67,22 @@ def test_collapsing_quick_add_preserves_details_and_compact_parsing():
         task = repo.list_all()[2]
         assert task.title == "Отчёт"
         assert task.start == datetime(2026, 7, 16, 15)
+
+        # "9:3" is an unfinished edit. Reject it even if the user hid
+        # Details, then allow correcting the same draft to "9:30".
+        field("Title").setProperty("text", "Звонок завтра в 09:30")
+        assert QMetaObject.invokeMethod(form, "toggleDetails")
+        field("Time").setProperty("timeText", "9:3")
+        form.setProperty("expanded", False)
+        assert QMetaObject.invokeMethod(form, "submit")
+        assert len(repo.list_all()) == 3
+        assert form.property("expanded") and "ЧЧ:ММ" in vm.errorMessage
+        assert field("Time").property("timeText") == "9:3"
+        assert field("Title").property("text") == "Звонок"
+        field("Time").setProperty("timeText", "9:30")
+        assert QMetaObject.invokeMethod(form, "submit")
+        assert repo.list_all()[3].start == datetime(2026, 7, 16, 9, 30)
+        assert not vm.errorMessage
     ''')
     result = subprocess.run(
         [sys.executable, "-c", script], cwd=root,

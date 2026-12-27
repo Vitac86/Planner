@@ -6,6 +6,7 @@ Python: ViewModel лишь оборачивает её для QML. Благод�
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import List, Optional, Tuple
@@ -71,11 +72,13 @@ def _parse_date(text: str) -> Optional[date]:
         return None
 
 
-def _parse_time(text: str) -> Optional[time]:
-    try:
-        return datetime.strptime(text.strip(), TIME_FORMAT).time()
-    except ValueError:
+def parse_time(text: str) -> Optional[time]:
+    # strptime accepts a single minute digit ("9:3" becomes "09:03").
+    # Keep incomplete edits invalid, consistently with TimePickerField.
+    match = re.fullmatch(r"([01]?[0-9]|2[0-3]):([0-5][0-9])", text.strip())
+    if not match:
         return None
+    return time(int(match[1]), int(match[2]))
 
 
 def validate_quick_add(command: QuickAddCommand) -> List[str]:
@@ -90,7 +93,7 @@ def validate_quick_add(command: QuickAddCommand) -> List[str]:
         if parsed_date is None:
             errors.append("Для задачи в календаре нужна дата в формате ГГГГ-ММ-ДД.")
         if not command.is_all_day:
-            if _parse_time(command.time_text) is None:
+            if parse_time(command.time_text) is None:
                 errors.append(
                     "Для задачи со временем укажите время в формате ЧЧ:ММ "
                     "(или отметьте «Весь день»)."
@@ -132,7 +135,7 @@ def build_task(command: QuickAddCommand) -> Task:
         task.end = task.start + timedelta(days=1)
         return task
 
-    parsed_time = _parse_time(command.time_text)
+    parsed_time = parse_time(command.time_text)
     assert parsed_time is not None
 
     duration_text = command.duration_text.strip()
@@ -192,7 +195,7 @@ def schedule_from_command(
         start = datetime.combine(parsed_date, time.min)
         return start, start + timedelta(days=1), None, True
 
-    parsed_time = _parse_time(command.time_text)
+    parsed_time = parse_time(command.time_text)
     assert parsed_time is not None
     duration_text = command.duration_text.strip()
     minutes = int(duration_text) if duration_text else DEFAULT_DURATION_MINUTES

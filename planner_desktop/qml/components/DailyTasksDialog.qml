@@ -8,13 +8,17 @@ import "../theme"
 
 // Управление ежедневными (повторяющимися) задачами: список с включением/
 // выключением, редактирование и удаление, плюс встроенный редактор с
-// выбором дней недели. Полностью локально — dailyVm ничего не шлёт в Google.
+// выбором дней недели. Публикация в Google включается для конкретного дела.
 Dialog {
     id: dialog
 
     property bool editing: false
     property string editUid: ""
+    property string initialStamp: ""
     property int editMask: 0x7F
+    property bool wasPublished: false
+    property string previousError: ""
+    readonly property bool connected: typeof settingsVm !== "undefined" && settingsVm.googleConnected
 
     readonly property var _weekdayLabels: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
@@ -22,8 +26,8 @@ Dialog {
     anchors.centerIn: parent
     modal: true
     focus: true
-    width: Math.min(560, (parent ? parent.width : 560) - 64)
-    padding: Theme.spacingXl
+    width: Math.min(580, (parent ? parent.width : 580) - 40)
+    padding: 20
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     enter: Transition {
@@ -49,7 +53,7 @@ Dialog {
         color: Theme.surface
         border.color: Theme.border
         border.width: 1
-        layer.enabled: true
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.shadowColor
@@ -68,11 +72,21 @@ Dialog {
     }
     function dialogRefresh() { dailyVm.refresh() }
 
+    function openCreate() {
+        openList()
+        startCreate()
+    }
     function startCreate() {
         editUid = ""
         titleField.text = ""
         notesField.text = ""
-        timeField.text = ""
+        timeField.timeText = ""
+        duration.text = "30"
+        calendarBox.checked = false
+        googleBox.checked = false
+        wasPublished = false
+        previousError = ""
+        form.contentY = 0
         enabledCheck.checked = true
         editMask = 0x7F
         dailyVm.clearEditorError()
@@ -83,9 +97,16 @@ Dialog {
         var data = dailyVm.editorDataFor(uid)
         if (!data || !data.exists) return
         editUid = uid
+        initialStamp = data.updatedAt
         titleField.text = data.title
         notesField.text = data.notes
-        timeField.text = data.timeText
+        timeField.timeText = data.timeText
+        duration.text = String(data.durationMinutes)
+        calendarBox.checked = data.showInCalendar
+        googleBox.checked = data.googleSync
+        wasPublished = data.googleSync && data.enabled
+        previousError = data.calendarError || ""
+        form.contentY = 0
         enabledCheck.checked = data.enabled
         editMask = data.weekdaysMask
         dailyVm.clearEditorError()
@@ -94,10 +115,32 @@ Dialog {
     }
     function submitEditor() {
         var ok = dailyVm.save(editUid, titleField.text, notesField.text,
-                              enabledCheck.checked, editMask, timeField.text)
+                              enabledCheck.checked, editMask, timeField.timeText,
+                              calendarBox.checked, googleBox.checked,
+                              timeField.timeText.trim() && calendarBox.checked
+                                  ? (/^\d+$/.test(duration.text) ? Number(duration.text) : 0)
+                                  : (Number(duration.text) || 30), editUid ? initialStamp : "")
         if (ok) editing = false
     }
-    function toggleDay(i) { editMask = editMask ^ (1 << i) }
+    function toggleDay(i) { editMask = editMask === 0x7F ? 1 << i : editMask ^ (1 << i) }
+
+    ConfirmDialog {
+        id: pauseGoogle
+        headerText: "Отключить задачу?"
+        message: "После синхронизации Planner удалит всю связанную серию в Google Calendar. Отметки выполнения останутся в Planner."
+        confirmText: "Отключить"
+        onConfirmed: uid => dailyVm.setEnabled(uid, false)
+    }
+
+    ConfirmDialog {
+        id: deleteHabit
+        objectName: "confirmDeleteHabit"
+        property bool published: false
+        headerText: "Удалить регулярную задачу?"
+        message: published ? "Удалится и связанная серия в Google Calendar. Прошлые отметки в Planner сохранятся."
+                           : "Отменить удаление нельзя. Для перерыва можно отключить задачу в списке."
+        onConfirmed: uid => dailyVm.remove(uid)
+    }
 
     contentItem: ColumnLayout {
         spacing: Theme.spacingMd
@@ -114,8 +157,8 @@ Dialog {
             }
             Label {
                 text: dialog.editing
-                      ? (dialog.editUid ? "Редактировать ежедневную" : "Новая ежедневная задача")
-                      : "Ежедневные задачи"
+                      ? (dialog.editUid ? "Изменить регулярную задачу" : "Новая регулярная задача")
+                      : "Регулярные задачи"
                 font.pixelSize: Theme.fontTitle
                 font.family: Theme.fontFamily
                 font.weight: Font.DemiBold
@@ -133,7 +176,7 @@ Dialog {
             spacing: Theme.spacingSm
 
             Label {
-                text: "Повторяются по выбранным дням недели. Отметки выполнения — на «Сегодня»."
+                text: "Отмечайте выполнение на «Сегодня» или в плане дня. Для каждой задачи можно включить показ в календаре."
                 font.pixelSize: Theme.fontCaption
                 font.family: Theme.fontFamily
                 color: Theme.textMuted
@@ -144,7 +187,8 @@ Dialog {
             ListView {
                 id: list
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(contentHeight, 300)
+                Layout.preferredHeight: Math.min(contentHeight, 276)
+                ScrollBar.vertical: ScrollBar {}
                 clip: true
                 spacing: Theme.spacingSm
                 model: dailyVm.items
@@ -153,7 +197,7 @@ Dialog {
                 delegate: Rectangle {
                     required property var modelData
                     width: list.width
-                    implicitHeight: 56
+                    implicitHeight: modelData.calendarError ? 85 : 62
                     radius: Theme.radiusSmall
                     color: Theme.surfaceMuted
                     border.color: Theme.border
@@ -166,14 +210,21 @@ Dialog {
                         spacing: Theme.spacingSm
 
                         Switch {
+                            Accessible.name: modelData.title
                             checked: modelData.enabled
-                            onToggled: dailyVm.setEnabled(modelData.uid, checked)
+                            onToggled: {
+                                if (!checked && modelData.googleSync && modelData.enabled) {
+                                    checked = true
+                                    pauseGoogle.openFor(modelData.uid)
+                                } else dailyVm.setEnabled(modelData.uid, checked)
+                            }
                         }
                         ColumnLayout {
                             spacing: 1
                             Layout.fillWidth: true
                             Label {
                                 text: modelData.title
+                                textFormat: Text.PlainText
                                 font.pixelSize: Theme.fontBody
                                 font.family: Theme.fontFamily
                                 font.weight: Font.Medium
@@ -184,14 +235,28 @@ Dialog {
                             Label {
                                 text: modelData.weekdaysText
                                       + (modelData.timeText.length > 0 ? " · " + modelData.timeText : "")
+                                      + (modelData.showInCalendar && modelData.timeText ? " · " + modelData.durationMinutes + " мин" : "")
+                                      + (!modelData.enabled ? " · Пауза" : modelData.calendarError ? " · Ошибка Google"
+                                         : modelData.calendarPending ? (dialog.connected ? " · Ожидает отправки" : " · Google не подключён")
+                                         : modelData.googleSync ? " · Google Calendar" : modelData.showInCalendar ? " · В календаре" : "")
                                 font.pixelSize: Theme.fontCaption
                                 font.family: Theme.fontFamily
                                 color: Theme.textMuted
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
+                            Label {
+                                visible: !!modelData.calendarError
+                                text: modelData.calendarError
+                                textFormat: Text.PlainText
+                                font.pixelSize: Theme.fontCaption
+                                color: Theme.danger
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
                         }
                         IconButton {
+                            objectName: "regularEdit_" + modelData.uid
                             iconName: "edit"; tip: "Изменить"
                             hoverGlyphColor: Theme.accent; hoverBg: Theme.accentSoft
                             onClicked: dialog.startEdit(modelData.uid)
@@ -199,7 +264,11 @@ Dialog {
                         IconButton {
                             iconName: "trash"; tip: "Удалить"
                             hoverGlyphColor: Theme.danger; hoverBg: Theme.dangerSoft
-                            onClicked: dailyVm.remove(modelData.uid)
+                            objectName: "removeHabit_" + modelData.uid
+                            onClicked: {
+                                deleteHabit.published = modelData.googleSync
+                                deleteHabit.openFor(modelData.uid)
+                            }
                         }
                     }
                 }
@@ -207,8 +276,8 @@ Dialog {
 
             EmptyState {
                 visible: dailyVm.count === 0
-                glyph: "🔁"
-                text: "Ежедневных задач пока нет"
+                iconName: "repeat"
+                text: "Регулярных задач пока нет"
                 hint: "Добавьте повторяющийся пункт — он будет появляться на «Сегодня»"
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spacingSm
@@ -231,84 +300,169 @@ Dialog {
         ColumnLayout {
             visible: dialog.editing
             Layout.fillWidth: true
-            spacing: Theme.spacingMd
+            spacing: Theme.spacingSm
+            Flickable {
+                id: form
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(contentHeight, Math.max(235, dialog.parent.height - 212))
+                contentWidth: width
+                contentHeight: fields.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ColumnLayout {
+                    id: fields
+                    width: form.width - 8
+                    spacing: Theme.spacingSm
 
-            AppTextField {
-                id: titleField
-                placeholderText: "Название (напр. «Зарядка»)"
-                Layout.fillWidth: true
-                onAccepted: dialog.submitEditor()
-            }
-            AppTextField {
-                id: notesField
-                placeholderText: "Заметка (необязательно)"
-                Layout.fillWidth: true
-            }
-
-            // дни недели
-            Label {
-                text: "Дни недели"
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                font.weight: Font.DemiBold
-                color: Theme.textMuted
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacingXs
-                Repeater {
-                    model: 7
-                    delegate: Rectangle {
-                        required property int index
-                        readonly property bool on: (dialog.editMask >> index) & 1
+                    AppTextField {
+                        id: titleField
+                        objectName: "dailyHabitTitle"
+                        placeholderText: "Название (напр. «Зарядка»)"
                         Layout.fillWidth: true
-                        implicitHeight: 38
-                        radius: Theme.radiusSmall
-                        color: on ? Theme.accent : Theme.surface
-                        border.color: on ? Theme.accent : Theme.border
-                        border.width: 1
-                        Behavior on color { ColorAnimation { duration: 90 } }
-                        Label {
-                            anchors.centerIn: parent
-                            text: dialog._weekdayLabels[index]
-                            font.pixelSize: Theme.fontCaption
-                            font.family: Theme.fontFamily
-                            font.weight: Font.DemiBold
-                            color: parent.on ? Theme.textOnAccent : Theme.textSecondary
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: dialog.toggleDay(index)
+                        onAccepted: dialog.submitEditor()
+                    }
+                    AppTextField {
+                        id: notesField
+                        placeholderText: "Заметка (необязательно)"
+                        Layout.fillWidth: true
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spacingSm
+                        AppButton { text: "Будни"; variant: "ghost"; onClicked: dialog.editMask = 0x1F }
+                        AppButton { text: "Выходные"; variant: "ghost"; onClicked: dialog.editMask = 0x60 }
+                        AppButton { text: "Каждый день"; variant: "ghost"; onClicked: dialog.editMask = 0x7F }
+                        Item { Layout.fillWidth: true }
+                        CheckBox {
+                            id: enabledCheck
+                            text: "Включена"
+                            checked: true
+                            font.pixelSize: Theme.fontBody
                         }
                     }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacingSm
-                AppButton { text: "Будни"; variant: "ghost"; onClicked: dialog.editMask = 0x1F }
-                AppButton { text: "Выходные"; variant: "ghost"; onClicked: dialog.editMask = 0x60 }
-                AppButton { text: "Каждый день"; variant: "ghost"; onClicked: dialog.editMask = 0x7F }
-                Item { Layout.fillWidth: true }
-            }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacingMd
-                AppTextField {
-                    id: timeField
-                    placeholderText: "Время ЧЧ:ММ (необяз.)"
-                    Layout.preferredWidth: 190
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spacingXs
+                        Repeater {
+                            model: 7
+                            delegate: Rectangle {
+                                required property int index
+                                objectName: "regularDay_" + index
+                                readonly property bool on: (dialog.editMask >> index) & 1
+                                Layout.fillWidth: true
+                                implicitHeight: 38
+                                radius: Theme.radiusSmall
+                                color: on ? Theme.accent : Theme.surface
+                                border.color: on ? Theme.accent : Theme.border
+                                border.width: activeFocus ? 2 : 1
+                                activeFocusOnTab: true
+                                Accessible.name: dialog._weekdayLabels[index]
+                                Accessible.role: Accessible.CheckBox
+                                Accessible.checked: on
+                                Accessible.onPressAction: dialog.toggleDay(index)
+                                Keys.onSpacePressed: dialog.toggleDay(index)
+                                Keys.onReturnPressed: dialog.toggleDay(index)
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: -3
+                                    radius: parent.radius + 2
+                                    visible: parent.activeFocus
+                                    color: "transparent"
+                                    border.color: Theme.accent
+                                }
+                                Behavior on color { ColorAnimation { duration: 90 } }
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: dialog._weekdayLabels[index]
+                                    font.pixelSize: Theme.fontCaption
+                                    font.family: Theme.fontFamily
+                                    font.weight: Font.DemiBold
+                                    color: parent.on ? Theme.textOnAccent : Theme.textSecondary
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: dialog.toggleDay(index)
+                                }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spacingSm
+                        Label { text: "Время"; color: Theme.textSecondary }
+                        TimePickerField {
+                            id: timeField
+                            objectName: "regularTime"
+                            placeholder: "Без времени"
+                            Layout.preferredWidth: 148
+                            onAccepted: dialog.submitEditor()
+                        }
+                        Item { Layout.fillWidth: true }
+                        Label {
+                            text: "Длительность"
+                            color: Theme.textSecondary
+                            visible: duration.visible
+                        }
+                        AppTextField {
+                            id: duration
+                            objectName: "regularDuration"
+                            Layout.preferredWidth: 72
+                            visible: !!timeField.timeText.trim() && calendarBox.checked
+                            text: "30"
+                            inputMethodHints: Qt.ImhDigitsOnly
+                            maximumLength: 4
+                            onAccepted: dialog.submitEditor()
+                            Accessible.name: "Длительность в минутах"
+                        }
+                        Label { text: "мин"; visible: duration.visible; color: Theme.textSecondary }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spacingMd
+                        CheckBox {
+                            id: calendarBox
+                            objectName: "regularCalendar"
+                            text: "В календаре Planner"
+                            font.pixelSize: Theme.fontBody
+                            onToggled: if (!checked) googleBox.checked = false
+                        }
+                        CheckBox {
+                            id: googleBox
+                            objectName: "regularGoogle"
+                            text: "В Google Calendar"
+                            font.pixelSize: Theme.fontBody
+                            onToggled: if (checked) calendarBox.checked = true
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Label {
+                        text: dialog.wasPublished && (!googleBox.checked || !enabledCheck.checked)
+                            ? "При синхронизации связанная серия будет удалена из Google Calendar."
+                            : googleBox.checked
+                              ? (dialog.connected ? "" : "Подключите Google в настройках. ")
+                                + "Название и расписание обновляются в обе стороны. Заметки и отметки остаются в Planner."
+                              : calendarBox.checked ? (timeField.timeText ? "Время учитывается при поиске свободного окна."
+                                                                           : "Без времени задача появится в строке «Весь день».")
+                                : "Показывать в чек-листе по выбранным дням недели."
+                        color: dialog.wasPublished && (!googleBox.checked || !enabledCheck.checked) ? Theme.danger : Theme.textSecondary
+                        font.pixelSize: Theme.fontCaption
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+                    Label {
+                        visible: !!dialog.previousError
+                        text: dialog.previousError
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: Theme.danger
+                        font.pixelSize: Theme.fontCaption
+                        Layout.fillWidth: true
+                    }
                 }
-                CheckBox {
-                    id: enabledCheck
-                    text: "Включена"
-                    checked: true
-                    font.pixelSize: Theme.fontBody
-                    font.family: Theme.fontFamily
-                }
-                Item { Layout.fillWidth: true }
             }
 
             Label {
@@ -327,6 +481,7 @@ Dialog {
                 Item { Layout.fillWidth: true }
                 AppButton { text: "Назад"; variant: "ghost"; onClicked: dialog.editing = false }
                 AppButton {
+                    objectName: "regularSubmit"
                     text: dialog.editUid ? "Сохранить" : "Создать"
                     variant: "primary"
                     iconName: dialog.editUid ? "check" : "plus"

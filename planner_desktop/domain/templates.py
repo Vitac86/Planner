@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from typing import List, Optional, Tuple
 
+from planner_desktop.domain.commands import parse_time
 from planner_desktop.domain.recurrence import (
     RecurrenceRule,
     SeriesSchedule,
@@ -121,9 +122,8 @@ def validate_template(template: TaskTemplate) -> List[str]:
         errors.append("Длительность должна быть больше нуля.")
     parsed_time: Optional[time] = None
     if template.schedule_mode == SCHEDULE_MODE_TIMED:
-        try:
-            parsed_time = datetime.strptime(template.time_text.strip(), "%H:%M").time()
-        except ValueError:
+        parsed_time = parse_time(template.time_text)
+        if parsed_time is None:
             errors.append(BAD_TEMPLATE_TIME_ERROR)
     if template.kind == TEMPLATE_KIND_RECURRING:
         if template.schedule_mode == SCHEDULE_MODE_NONE:

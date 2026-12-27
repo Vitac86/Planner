@@ -8,7 +8,7 @@ import "../theme"
 // (vm.snoozeActionsFor: экземплярам повторяющихся серий перенос запрещён,
 // у недатированной задачи нечего снимать). «Выбрать дату и время…»
 // делегируется странице (pickRequested -> редактор).
-Menu {
+AppMenu {
     id: menu
 
     property var vm
@@ -17,11 +17,16 @@ Menu {
 
     signal pickRequested(string uid)
 
-    function openFor(uid) {
+    function openFor(uid, anchor) {
         targetUid = uid
         actions = vm.snoozeActionsFor(uid)
-        if (actions.length > 0)
+        if (!actions.length) return
+        if (anchor) {
+            var point = anchor.mapToItem(menu.parent, anchor.width - menu.width, anchor.height + 4)
+            popup(point.x, point.y)
+        } else {
             popup()
+        }
     }
 
     Instantiator {

@@ -203,6 +203,15 @@ def test_new_scheduled_defaults_slot(vm):
     assert result["timeText"] == "11:00"
 
 
+def test_multiday_quick_actions_protect_the_span(vm, repo):
+    task = repo.add(Task(title="Поездка", is_all_day=True,
+                         start=datetime(2026, 7, 13), end=datetime(2026, 7, 17)))
+    presets = {p["id"]: p["enabled"] for p in vm.taskPresetsFor(task.uid)}
+    snooze = {p["id"]: p["enabled"] for p in vm.snoozeActionsFor(task.uid)}
+    assert not presets["evening"] and not snooze["later_today"]
+    assert presets["today"] and snooze["tomorrow"]
+
+
 def test_editor_payload_carries_mode(vm, repo, queue):
     save(vm, title="Встреча", scheduled=True,
          date_text="2026-07-14", time_text="15:00")

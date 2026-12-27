@@ -69,6 +69,8 @@ from planner_desktop.sync.calendar_series_mapper import (
 from planner_desktop.sync.sync_types import (
     EVENT_STATUS_CONFIRMED,
     CalendarEvent,
+    EventAlreadyExists,
+    EventVersionChanged,
     NetworkUnavailableError,
     RemoteChangeBatch,
     RemoteMasterConflictError,
@@ -180,6 +182,9 @@ def event_to_insert_body(event: CalendarEvent) -> Dict[str, Any]:
         "summary": event.summary or "",
         "description": event.description or "",
     }
+    if event.id and not event.etag and "plannerInsert" in event.private_extended_properties:
+        body["id"] = event.id
+        body["extendedProperties"] = {"private": dict(event.private_extended_properties)}
     body["start"], body["end"] = times_to_body(event.start, event.end, event.is_all_day)
     return body
 
@@ -270,7 +275,7 @@ def payload_to_event(item: Mapping[str, Any]) -> CalendarEvent:
     """
     start_raw = item.get("start") or {}
     end_raw = item.get("end") or {}
-    is_all_day = "date" in start_raw
+    is_all_day = bool(start_raw.get("date"))
 
     start: Any = None
     end: Any = None
@@ -414,6 +419,17 @@ class GoogleCalendarGateway:
 
     # ---- push -------------------------------------------------------------------
 
+    def get_event(self, event_id: str) -> Optional[CalendarEvent]:
+        try:
+            item = self._service.events().get(
+                calendarId=self._calendar_id, eventId=event_id,
+            ).execute()
+        except Exception as exc:
+            if _http_status(exc) in (404, 410):
+                return None
+            raise _classify(exc, "get_event") from exc
+        return payload_to_event(item)
+
     def insert_event(self, event: CalendarEvent) -> CalendarEvent:
         if event.recurrence_lines:
             raise TerminalGatewayError(
@@ -425,32 +441,78 @@ class GoogleCalendarGateway:
                 calendarId=self._calendar_id, body=body,
             ).execute()
         except Exception as exc:  # классифицируем в ошибки шлюза
+            if "id" in body and _http_status(exc) == 409:
+                raise EventAlreadyExists("HTTP 409") from exc
             raise _classify(exc, "insert_event") from exc
         return payload_to_event(created)
 
-    def patch_event(self, event_id: str, patch: Mapping[str, Any]) -> CalendarEvent:
+    def patch_event(
+        self, event_id: str, patch: Mapping[str, Any], *, expected_etag: Optional[str] = None,
+    ) -> CalendarEvent:
         if "recurrence" in patch or "recurrence_lines" in patch:
             raise TerminalGatewayError(
                 "Изменение повторяющегося мастера отложено до Phase 3.2B2."
             )
         body = patch_to_body(patch)
         try:
-            updated = self._service.events().patch(
+            request = self._service.events().patch(
                 calendarId=self._calendar_id, eventId=event_id, body=body,
-            ).execute()
+            )
+            if expected_etag:
+                request.headers["If-Match"] = expected_etag
+            updated = request.execute()
         except Exception as exc:
+            if expected_etag and _http_status(exc) == 412:
+                raise EventVersionChanged("HTTP 412") from exc
             raise _classify(exc, f"patch_event {event_id}") from exc
         return payload_to_event(updated)
 
-    def delete_event(self, event_id: str) -> None:
+    def delete_event(self, event_id: str, *, expected_etag: Optional[str] = None) -> None:
         try:
-            self._service.events().delete(
+            request = self._service.events().delete(
                 calendarId=self._calendar_id, eventId=event_id,
-            ).execute()
+            )
+            if expected_etag:
+                request.headers["If-Match"] = expected_etag
+            request.execute()
         except Exception as exc:
+            if expected_etag and _http_status(exc) in (409, 412):
+                raise EventVersionChanged("Событие изменено в Google.") from exc
             if _http_status(exc) in (404, 410):
                 return  # уже удалено/отменено — идемпотентный успех
             raise _classify(exc, f"delete_event {event_id}") from exc
+
+    def write_daily_master(
+        self, event: CalendarEvent, *, expected_etag: Optional[str] = None,
+    ) -> CalendarEvent:
+        if not event.id or expected_etag == "":
+            raise TerminalGatewayError("Нет идентификатора или версии публикации.")
+        body = master_event_to_owned_payload(event)
+        body.pop("description")  # no checklist notes, even on a partial update
+        try:
+            if expected_etag is None:
+                body["id"] = event.id
+                request = self._service.events().insert(
+                    calendarId=self._calendar_id, body=body,
+                )
+            else:
+                for bound in ("start", "end"):
+                    if event.is_all_day:
+                        body[bound].update(dateTime=None, timeZone=None)
+                    else:
+                        body[bound]["date"] = None
+                request = self._service.events().patch(
+                    calendarId=self._calendar_id, eventId=event.id, body=body,
+                )
+                request.headers["If-Match"] = expected_etag
+            result = request.execute()
+        except Exception as exc:
+            if expected_etag is None and _http_status(exc) == 409:
+                raise EventAlreadyExists("HTTP 409") from exc
+            if expected_etag and _http_status(exc) in (409, 412):
+                raise EventVersionChanged("Расписание изменено в Google.") from exc
+            raise _classify(exc, "write_daily_master") from exc
+        return payload_to_event(result)
 
     # ---- explicit recurring-master writes (Phase 3.2B2) ---------------------
 

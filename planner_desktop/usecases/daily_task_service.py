@@ -2,17 +2,17 @@
 
 Логика ежедневного чек-листа: какие пункты появляются на дату (маска дней
 недели + отметки выполнения), создание/правка/удаление и переключение
-отметки на конкретную дату. Полностью локально: ни сети, ни Google,
-ни Calendar-очереди — ежедневные задачи в календарь не уходят.
+отметки на конкретную дату. Публикация расписания выполняется фоновым синком.
 
 Валидация здесь же, чтобы её можно было проверить без Qt.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from dataclasses import dataclass, field, replace
+from datetime import date
 from typing import List, Optional, Tuple
 
+from planner_desktop.domain.commands import parse_time
 from planner_desktop.domain.daily_task import (
     DailyTask,
     describe_mask,
@@ -20,26 +20,19 @@ from planner_desktop.domain.daily_task import (
 )
 from planner_desktop.repositories.daily_task_repository import DailyTaskRepository
 
-TIME_FORMAT = "%H:%M"
-
-DAILY_NOT_FOUND_ERROR = "Ежедневная задача не найдена."
-EMPTY_TITLE_ERROR = "Название ежедневной задачи не может быть пустым."
+DAILY_NOT_FOUND_ERROR = "Регулярная задача не найдена."
+EMPTY_TITLE_ERROR = "Название регулярной задачи не может быть пустым."
 EMPTY_MASK_ERROR = "Выберите хотя бы один день недели."
 BAD_TIME_ERROR = "Время должно быть в формате ЧЧ:ММ (или пустым)."
 
 
 def _valid_time(text: str) -> bool:
     text = (text or "").strip()
-    if not text:
-        return True
-    try:
-        datetime.strptime(text, TIME_FORMAT)
-        return True
-    except ValueError:
-        return False
+    return not text or parse_time(text) is not None
 
 
-def validate_daily(title: str, weekdays_mask: object, preferred_time: str) -> List[str]:
+def validate_daily(title: str, weekdays_mask: object, preferred_time: str,
+                   duration_minutes: int = 30) -> List[str]:
     """Человекочитаемые ошибки формы ежедневной задачи; пусто — ввод валиден."""
     errors: List[str] = []
     if not (title or "").strip():
@@ -48,6 +41,8 @@ def validate_daily(title: str, weekdays_mask: object, preferred_time: str) -> Li
         errors.append(EMPTY_MASK_ERROR)
     if not _valid_time(preferred_time):
         errors.append(BAD_TIME_ERROR)
+    if type(duration_minutes) is not int or not 5 <= duration_minutes <= 1440:
+        errors.append("Длительность должна быть от 5 до 1440 минут.")
     return errors
 
 
@@ -94,9 +89,12 @@ class DailyTaskService:
         enabled: bool = True,
         weekdays_mask: object = None,
         preferred_time: str = "",
+        show_in_calendar: bool = False,
+        google_sync: bool = False,
+        duration_minutes: int = 30,
     ) -> DailyOperationResult:
         mask = normalize_mask(weekdays_mask if weekdays_mask is not None else 0b1111111)
-        errors = validate_daily(title, mask, preferred_time)
+        errors = validate_daily(title, mask, preferred_time, duration_minutes)
         if errors:
             return DailyOperationResult(errors=errors)
         task = DailyTask(
@@ -105,6 +103,9 @@ class DailyTaskService:
             enabled=bool(enabled),
             weekdays_mask=mask,
             preferred_time=(preferred_time or "").strip(),
+            show_in_calendar=bool(show_in_calendar or google_sync),
+            google_sync=bool(google_sync),
+            duration_minutes=duration_minutes,
         )
         return DailyOperationResult(task=self.repository.add(task))
 
@@ -117,14 +118,26 @@ class DailyTaskService:
         enabled: bool = True,
         weekdays_mask: object = None,
         preferred_time: str = "",
+        show_in_calendar: Optional[bool] = None,
+        google_sync: Optional[bool] = None,
+        duration_minutes: Optional[int] = None,
     ) -> DailyOperationResult:
         task = self.get(uid)
         if task is None:
             return DailyOperationResult(errors=[DAILY_NOT_FOUND_ERROR])
+        if duration_minutes is None:
+            duration_minutes = task.duration_minutes
+        if google_sync is None:
+            google_sync = task.google_sync
+        if show_in_calendar is None:
+            show_in_calendar = task.show_in_calendar
         mask = normalize_mask(weekdays_mask if weekdays_mask is not None else task.weekdays_mask)
-        errors = validate_daily(title, mask, preferred_time)
+        errors = validate_daily(title, mask, preferred_time, duration_minutes)
         if errors:
             return DailyOperationResult(errors=errors)
+        task.show_in_calendar = bool(show_in_calendar or google_sync)
+        task.google_sync = bool(google_sync)
+        task.duration_minutes = duration_minutes
         task.title = title.strip()
         task.notes = (notes or "").strip()
         task.enabled = bool(enabled)
@@ -148,7 +161,13 @@ class DailyTaskService:
         """Пункты чек-листа на указанную дату, отсортированные по времени
         (пункты без времени — в конце), затем по названию."""
         completed = self.repository.completed_uids_for(day)
-        occurring = [t for t in self.repository.list_all() if t.occurs_on(day)]
+        read_exceptions = getattr(self.repository, "exceptions_for", None)
+        exceptions = read_exceptions(day) if read_exceptions else {}
+        occurring = []
+        for task in self.repository.list_all():
+            fields = exceptions.get(task.uid, {})
+            if fields is not None and task.occurs_on(day):
+                occurring.append(replace(task, **fields) if fields else task)
         occurring.sort(key=_occurrence_sort_key)
         return [DailyOccurrence(task=t, done=t.uid in completed) for t in occurring]
 
@@ -176,7 +195,7 @@ class DailyTaskService:
 def _occurrence_sort_key(task: DailyTask) -> Tuple[int, str, str]:
     # Задачи со временем идут раньше; пустое время — в конец (флаг 1).
     has_time = 0 if task.preferred_time.strip() else 1
-    return (has_time, task.preferred_time, task.title.lower())
+    return (has_time, task.preferred_time.zfill(5), task.title.lower())
 
 
 __all__ = [

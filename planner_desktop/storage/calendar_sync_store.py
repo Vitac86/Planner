@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from planner_desktop.domain.task import utc_now
+from planner_desktop.storage.daily_calendar_sync_store import DailyCalendarSyncStore
 from planner_desktop.storage.paths import ensure_desktop_data_dir, get_desktop_db_path
 from planner_desktop.storage.schema import create_schema
 from planner_desktop.sync.sync_types import OpKind, OpStatus, PendingOp
@@ -78,6 +80,7 @@ class CalendarSyncStore:
         self._connection = sqlite3.connect(str(self.db_path))
         self._connection.row_factory = sqlite3.Row
         create_schema(self._connection)
+        self.daily = DailyCalendarSyncStore(self._connection)
 
     def close(self) -> None:
         self._connection.close()
@@ -256,7 +259,7 @@ class CalendarSyncStore:
             "SELECT COUNT(*) AS n FROM desktop_pending_calendar_ops WHERE status = ?",
             (OpStatus.PENDING.value,),
         ).fetchone()
-        return int(row["n"])
+        return int(row["n"]) + self.daily.pending_count()
 
     def count_terminal_ops(self) -> int:
         """Сколько операций в dead-letter (для статистики в UI/настройках)."""
@@ -264,15 +267,26 @@ class CalendarSyncStore:
             "SELECT COUNT(*) AS n FROM desktop_pending_calendar_ops WHERE status = ?",
             (OpStatus.TERMINAL.value,),
         ).fetchone()
-        return int(row["n"])
+        return int(row["n"]) + self.daily.terminal_count()
 
     def count_pending_by_op(self) -> Dict[str, int]:
         """Разбивка ожидающих операций по типу: {'create': n, 'update': n,
         'delete': n} — для наглядного статуса синка в «Настройках»."""
         counts = {kind.value: 0 for kind in OpKind}
         rows = self._connection.execute(
-            "SELECT op, COUNT(*) AS n FROM desktop_pending_calendar_ops "
-            "WHERE status = ? GROUP BY op",
+            """
+            SELECT op, COUNT(*) AS n FROM (
+                SELECT op FROM desktop_pending_calendar_ops WHERE status=?
+                UNION ALL
+                SELECT CASE
+                    WHEN d.deleted_at IS NOT NULL OR NOT d.enabled OR NOT c.google_sync
+                        THEN 'delete'
+                    WHEN c.remote_etag IS NULL THEN 'create'
+                    ELSE 'update' END
+                  FROM desktop_daily_calendar c JOIN desktop_daily_tasks d ON d.uid=c.daily_uid
+                 WHERE c.revision > c.synced_revision
+            ) GROUP BY op
+            """,
             (OpStatus.PENDING.value,),
         ).fetchall()
         for row in rows:
@@ -283,8 +297,15 @@ class CalendarSyncStore:
         """Время самой свежей ожидающей операции — «последнее локальное
         изменение, ждущее синка». None, если очередь пуста."""
         row = self._connection.execute(
-            "SELECT MAX(created_at) AS ts FROM desktop_pending_calendar_ops "
-            "WHERE status = ?",
+            """
+            SELECT MAX(created_at) AS ts FROM (
+                SELECT created_at FROM desktop_pending_calendar_ops WHERE status=?
+                UNION ALL
+                SELECT d.updated_at FROM desktop_daily_calendar c
+                  JOIN desktop_daily_tasks d ON d.uid=c.daily_uid
+                 WHERE c.revision > c.synced_revision
+            )
+            """,
             (OpStatus.PENDING.value,),
         ).fetchone()
         return _text_to_dt(row["ts"]) if row is not None else None
@@ -329,6 +350,46 @@ class CalendarSyncStore:
             (attempts, error, _dt_to_text(next_try), op_id),
         )
         self._connection.commit()
+
+    def reserve_event(self, op: PendingOp, original: dict) -> Optional[dict]:
+        """Reserve a stable ID before any network IO, also for pre-upgrade ops.
+
+        Keep the reservation outside the queue generation. Editing a task
+        replaces the pending row while a previous POST can still succeed.
+        """
+        key = "ordinary_insert:" + op.task_uid
+        with self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            if not self.is_pending_op(op.id):
+                return None
+            existing = self.get_state(key)
+            if existing:
+                return json.loads(existing)
+            reservation = {"id": uuid.uuid4().hex, "token": uuid.uuid4().hex,
+                           "original": original}
+            self._connection.execute(
+                "INSERT INTO desktop_sync_state (key, value, updated_at) VALUES (?, ?, ?)",
+                (key, json.dumps(reservation, ensure_ascii=False), _dt_to_text(self._clock())),
+            )
+            return reservation
+
+    def clear_reservation(self, uid: str, event_id: str) -> None:
+        key = "ordinary_insert:" + uid
+        with self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            value = self.get_state(key)
+            if value and json.loads(value)["id"] == event_id:
+                self._connection.execute("DELETE FROM desktop_sync_state WHERE key = ?", (key,))
+
+    def record_event_conflict(self, op_id: int, review: dict) -> None:
+        with self._connection:
+            self._connection.execute(
+                "UPDATE desktop_pending_calendar_ops "
+                "SET status = 'terminal', last_error = ?, payload_json = ? "
+                "WHERE id = ? AND status = 'pending'",
+                ("HTTP 412. Конфликт изменений в Planner и Google Calendar.",
+                 json.dumps({"review": review}, ensure_ascii=False), op_id),
+            )
 
     def mark_terminal(self, op_id: int, error: str,
                       attempts: Optional[int] = None) -> None:
@@ -436,6 +497,7 @@ class CalendarSyncStore:
 
     def retry_terminal_op(
         self, op_id: int, *, expected_last_error: Optional[str] = None,
+        choice: Optional[str] = None,
     ) -> int:
         """Retry one valid generation as a fresh id; never discard other work.
 
@@ -454,12 +516,19 @@ class CalendarSyncStore:
             if (expected_last_error is not None
                     and (row["last_error"] or "") != expected_last_error):
                 raise ValueError("Причина ошибки изменилась. Проверьте обновлённый список.")
+            payload = row["payload_json"]
+            data = json.loads(payload or "{}")
+            if data.get("review") or choice:
+                if not data.get("review") or choice not in ("local", "google"):
+                    raise ValueError("Выберите версию для конфликтующих полей.")
+                payload = json.dumps({"choice": choice, "review": data["review"]},
+                                     ensure_ascii=False)
             now = _dt_to_text(self._clock())
             cursor = self._connection.execute(
                 "INSERT INTO desktop_pending_calendar_ops "
                 "(op, task_uid, payload_json, attempts, last_error, status, "
                 "created_at, next_try_at) VALUES (?, ?, ?, 0, NULL, ?, ?, ?)",
-                (row["op"], row["task_uid"], row["payload_json"],
+                (row["op"], row["task_uid"], payload,
                  OpStatus.PENDING.value, now, now),
             )
             self._connection.execute(

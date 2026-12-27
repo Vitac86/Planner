@@ -68,7 +68,37 @@ Item {
             }
 
             var n = icon.name
-            if (n === "today" || n === "sun") {
+            if (n === "planner") {
+                poly([[3, 12], [9, 18], [21, 5.5]], false)
+                line(4, 6, 10, 6)
+                line(14.5, 18, 20, 18)
+            } else if (n === "drag") {
+                for (var y = 6; y <= 18; y += 6) {
+                    dot(9, y, 1.5); dot(15, y, 1.5)
+                }
+            } else if (n === "more") {
+                dot(5, 12, 1.65); dot(12, 12, 1.65); dot(19, 12, 1.65)
+            } else if (n === "undo") {
+                poly([[8, 4], [3, 9], [8, 14]], false)
+                line(3, 9, 15, 9); arc(15, 14, 5, -Math.PI / 2, Math.PI / 2)
+                line(15, 19, 10, 19)
+            } else if (n === "keyboard") {
+                rr(2, 5, 20, 14, 3)
+                for (var col = 6; col < 20; col += 4) {
+                    dot(col, 9, 0.85); dot(col, 12, 0.85)
+                }
+                line(9, 15.5, 15, 15.5)
+            } else if (n === "sort") {
+                line(4, 6, 20, 6); line(4, 12, 15, 12); line(4, 18, 10, 18)
+            } else if (n === "play") {
+                poly([[7, 4.5], [19, 12], [7, 19.5]], true)
+            } else if (n === "pause") {
+                line(8, 5, 8, 19); line(16, 5, 16, 19)
+            } else if (n === "timer") {
+                circle(12, 14, 7.7)
+                line(10, 2, 14, 2); line(12, 6, 12, 2)
+                line(12, 14, 15, 10); line(18, 8, 20, 6)
+            } else if (n === "today" || n === "sun") {
                 circle(12, 12, 4.1)
                 var rays = [[12, 2.2, 12, 4.2], [12, 19.8, 12, 21.8],
                             [2.2, 12, 4.2, 12], [19.8, 12, 21.8, 12],

@@ -1,4 +1,4 @@
-"""Explain ordinary Calendar failures and request safe, explicit retries.
+"""Explain Calendar failures and request safe, explicit retries.
 
 Only SQLite is accessed here. SettingsViewModel remains the sole owner of
 network execution and its shared manual/automatic/OAuth busy state.
@@ -9,10 +9,12 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
+from planner_desktop.sync.daily_calendar_sync import DAILY_ACCESS_ERROR
 from planner_desktop.sync.sync_types import OpKind, OpStatus
 from planner_desktop.usecases.task_service import DesktopTaskService
 
@@ -84,6 +86,27 @@ def _explain_failure(error: str) -> _Failure:
         "Не удалось отправить изменение в Google Calendar.",
         "Проверьте задачу и подключение Google. Повторная попытка "
         "использует текущее состояние задачи.",
+    )
+
+
+def _describe_conflict(review: dict) -> str:
+    def value(data, key):
+        if key != "time":
+            return data[key] or "—"
+        start, end, all_day = data[key]
+        if all_day:
+            first, last = date.fromisoformat(start), date.fromisoformat(end) - timedelta(days=1)
+            dates = first.strftime("%d.%m.%Y")
+            if last != first:
+                dates += last.strftime(" – %d.%m.%Y")
+            return dates + " · весь день"
+        return " – ".join(datetime.fromisoformat(t).strftime("%d.%m.%Y %H:%M") for t in (start, end))
+
+    labels = {"summary": "Название", "description": "Описание", "time": "Когда"}
+    return "\n\n".join(
+        f"{labels[key]}\nPlanner   {value(review['local'], key)}"
+        f"\nGoogle    {value(review['remote'], key)}"
+        for key in review["overlap"]
     )
 
 
@@ -173,8 +196,19 @@ class SyncErrorsViewModel(QObject):
                     task_state = "Локальная задача не найдена."
                 hint = block_reason or failure.hint
                 if not terminal:
-                    hint = ("Повтор уже запланирован; он выполнится при включённой "
-                            "автосинхронизации или следующем ручном синке.")
+                    hint = "Повтор уже запланирован."
+                    if op.next_try_at:
+                        stamp = op.next_try_at.astimezone().strftime("%d.%m в %H:%M:%S")
+                        hint += f" Отправим при синхронизации не раньше {stamp}."
+                conflict = ""
+                if terminal and not block_reason and isinstance(payload, dict) and payload.get("review"):
+                    try:
+                        conflict = _describe_conflict(payload["review"])
+                    except (ValueError, KeyError, TypeError, OverflowError):
+                        pass
+                if conflict:
+                    hint = ("Выберите версию для указанных ниже полей. "
+                            "Остальные изменения объединятся автоматически.")
                 rows.append({
                     "operationId": op.id,
                     "taskUid": op.task_uid,
@@ -185,9 +219,32 @@ class SyncErrorsViewModel(QObject):
                     "hint": hint,
                     "statusText": "Отправка остановлена" if terminal
                                   else "Ожидает повторной попытки",
-                    "canRetry": terminal and failure.retry_allowed and not block_reason,
+                    "conflictText": conflict,
+                    "canRetry": terminal and failure.retry_allowed and not block_reason and not conflict,
                     "canOpen": task is not None and not task.is_deleted,
                     "reconnect": failure.reconnect,
+                })
+            for issue in self._queue.daily.issues():
+                deleted = bool(issue["deleted_at"])
+                removing = deleted or not issue["enabled"] or not issue["google_sync"]
+                pending = bool(issue["pending"])
+                access = issue["error"] == DAILY_ACCESS_ERROR
+                rows.append({
+                    "operationId": -issue["id"],  # separate from ordinary queue IDs
+                    "dailyUid": issue["daily_uid"],
+                    "revision": issue["revision"],
+                    "title": issue["title"],
+                    "taskState": "Дело удалено в Planner." if deleted else "",
+                    "action": ("Снять публикацию регулярного дела" if removing
+                               else "Опубликовать регулярное дело"),
+                    "reason": issue["error"],
+                    "hint": "",
+                    "statusText": ("Ожидает повторной попытки" if pending
+                                   else "Отправка остановлена"),
+                    "conflictText": "",
+                    "canRetry": access and not pending,
+                    "canOpen": not deleted,
+                    "reconnect": access,
                 })
         self._rows = rows
         self.changed.emit()
@@ -197,6 +254,40 @@ class SyncErrorsViewModel(QObject):
         self._error = message
         self.changed.emit()
         return False
+
+    @Slot(int, str, result=bool)
+    def resolveConflict(self, op_id: int, choice: str) -> bool:
+        if self.busy:
+            return self._fail("Дождитесь завершения синхронизации.")
+        if (self._queue is None or choice not in ("google", "local")
+                or not any(row["operationId"] == op_id and row["conflictText"]
+                           for row in self._rows)):
+            return self._fail("Версии изменились. Проверьте список ещё раз.")
+        try:
+            self._queue.retry_terminal_op(op_id, choice=choice)
+        except ValueError as exc:
+            return self._fail(str(exc))
+        except Exception:
+            logger.exception("Не удалось сохранить выбор версии")
+            return self._fail("Не удалось сохранить выбор. Проверьте список ещё раз.")
+        self.refresh()
+        self.toastMessage.emit("При синхронизации Planner ещё раз проверит версию Google")
+        self.syncRequested.emit()
+        return True
+
+    @Slot(str, int, result=bool)
+    def retryPublication(self, uid: str, revision: int) -> bool:
+        if self.busy:
+            return self._fail("Дождитесь завершения синхронизации.")
+        try:
+            if not self._queue or not self._queue.daily.retry(uid, revision, DAILY_ACCESS_ERROR):
+                return self._fail("Расписание изменилось. Список обновлён.")
+        except Exception:
+            logger.exception("Не удалось повторить публикацию")
+            return self._fail("Не удалось сохранить повторную попытку.")
+        self.refresh()
+        self.syncRequested.emit()
+        return True
 
     @Slot(int, result=bool)
     def retryOperation(self, op_id: int) -> bool:

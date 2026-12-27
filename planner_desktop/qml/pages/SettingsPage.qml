@@ -5,13 +5,19 @@ import QtQuick.Layouts
 import "../components"
 import "../theme"
 
-ScrollView {
+SettingsLayout {
     id: page
     objectName: "settingsPage"
-    contentWidth: availableWidth
-    clip: true
-    readonly property bool compact: availableWidth < 700
-    readonly property bool dialogsOpen: tagDeleteDialog.visible || templateDeleteDialog.visible
+    // В TemplateEditorDialog свойство settingsVm перекрывает имя объекта контекста.
+    readonly property var settingsModel: settingsVm
+    property bool showSeriesDetails: false
+    syncAlert: (!!syncErrorsPanel.vm && syncErrorsPanel.vm.hasErrors)
+               || settingsVm.lastSyncError.length > 0 || settingsVm.terminalOpsCount > 0
+    seriesAlert: settingsVm.conflictedSeriesCount > 0 || settingsVm.terminalSeriesOpsCount > 0
+                 || settingsVm.unresolvedOccurrenceQuarantineCount > 0
+                 || settingsVm.terminalOccurrenceOpsCount > 0 || settingsVm.failedResolutionCount > 0
+                 || settingsVm.conflictRemoteSplitCount > 0 || settingsVm.terminalRemoteSplitCount > 0
+    readonly property bool dialogsOpen: syncErrorsPanel.dailyEditorOpen || tagDeleteDialog.visible || templateDeleteDialog.visible
                                         || templateEditor.visible || occurrenceConflictDialog.visible
                                         || keepPlannerOccurrenceConfirm.visible || remoteSplitRecoveryDialog.visible
 
@@ -19,18 +25,15 @@ ScrollView {
     onVisibleChanged: if (visible) settingsVm.refresh()
 
     function scrollToTemplates() {
-        if (contentItem)
-            contentItem.contentY = Math.max(0, templateManagement.y - Theme.spacingLg)
+        showSection(SettingsLayout.Tasks, templateManagement)
     }
 
     function scrollToGoogleSeries() {
-        if (contentItem)
-            contentItem.contentY = Math.max(0, googleSeriesCatalog.y - Theme.spacingLg)
+        showSection(SettingsLayout.Series, googleSeriesCatalog)
     }
 
     function scrollToSync() {
-        if (contentItem)
-            contentItem.contentY = Math.max(0, (syncErrorsPanel.visible ? syncErrorsPanel.y : syncPanel.y) - Theme.spacingLg)
+        showSection(SettingsLayout.Sync)
     }
 
     // Карточка «иконка + название настройки + значение».
@@ -79,12 +82,13 @@ ScrollView {
                 }
                 TextEdit {
                     text: value
+                    textFormat: TextEdit.PlainText
                     readOnly: true
                     selectByMouse: true
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
                     color: Theme.textPrimary
-                    wrapMode: TextEdit.WrapAnywhere
+                    wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                 }
@@ -93,41 +97,48 @@ ScrollView {
     }
 
     ColumnLayout {
-        width: Math.min(page.availableWidth - (page.compact ? 32 : 48), 780)
-        x: Math.max(page.compact ? 16 : 24, (page.availableWidth - width) / 2)
-        spacing: Theme.spacingMd
+        width: page.columnWidth
+        x: (page.width - width) / 2
+        spacing: Theme.spacingLg
 
-        Item { implicitHeight: 20 }
-
-        PageHeader {
-            title: "Настройки"
-            subtitle: "Личный вид планировщика и синхронизация с Google Calendar"
-            Layout.fillWidth: true
-            stackActions: page.compact
-        }
-
-        Item { implicitHeight: Theme.spacingXs }
+        Item { implicitHeight: 1; Layout.fillWidth: true }
 
         PreferencesPanel {
+            visible: page.section === SettingsLayout.General
             Layout.fillWidth: true
             vm: typeof prefsVm !== "undefined" ? prefsVm : null
         }
 
+        UpdatePanel {
+            vm: typeof updateVm !== "undefined" ? updateVm : null
+            visible: page.section === SettingsLayout.Data && !!vm
+            Layout.fillWidth: true
+        }
+
+        BackupPanel {
+            objectName: "settingsBackupPanel"
+            vm: typeof backupVm !== "undefined" ? backupVm : null
+            visible: page.section === SettingsLayout.Data && !!vm && !!vm.folder
+            Layout.fillWidth: true
+        }
+
         SettingRow {
+            visible: page.section === SettingsLayout.Data
             name: "Режим приложения"
             value: settingsVm.appMode
             iconName: "sparkle"
         }
 
         SettingRow {
-            name: "Локальная база данных (изолирована от старого app.db)"
+            visible: page.section === SettingsLayout.Data
+            name: "База данных Planner на этом компьютере"
             value: settingsVm.dbPath
             iconName: "note"
         }
 
         Panel {
-            id: tagManagement
             objectName: "settingsTagManagement"
+            visible: page.section === SettingsLayout.Tasks
             Layout.fillWidth: true
             implicitHeight: tagColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -144,7 +155,7 @@ ScrollView {
                         Layout.fillWidth: true
                         spacing: 2
                         Label {
-                            text: "Локальные теги"
+                            text: "Теги"
                             font.pixelSize: Theme.fontSubtitle
                             font.family: Theme.fontFamily
                             font.weight: Font.DemiBold
@@ -169,14 +180,14 @@ ScrollView {
                         id: createTagField
                         objectName: "settingsCreateTagField"
                         Layout.fillWidth: true
-                        placeholderText: "Новый тег"
+                        placeholderText: "Новый тег, например «Работа»"
                         Accessible.name: "Название нового локального тега"
                         onAccepted: {
                             if (settingsVm.createTag(text)) text = ""
                         }
                     }
                     AppButton {
-                        text: page.compact ? "" : "Создать"
+                        text: "Создать"
                         iconName: "plus"
                         variant: "secondary"
                         enabled: !settingsVm.tagBusy && createTagField.text.trim().length > 0
@@ -220,8 +231,13 @@ ScrollView {
                                 spacing: Theme.spacingSm
                                 AppTextField {
                                     id: tagNameField
+                                    objectName: "settingsTagName_" + tagRow.modelData.id
                                     Layout.fillWidth: true
+                                    onTextEdited: settingsVm.clearTagError()
                                     text: tagRow.modelData.name
+                                    onAccepted: if (text.trim() && text !== tagRow.modelData.name)
+                                                    settingsVm.renameTag(tagRow.modelData.id, text)
+                                    Keys.onEscapePressed: text = tagRow.modelData.name
                                     Accessible.name: "Название тега «" + tagRow.modelData.name + "»"
                                 }
                                 Badge {
@@ -230,7 +246,11 @@ ScrollView {
                                                          "задача", "задачи", "задач")
                                 }
                                 AppButton {
-                                    text: page.compact ? "" : "Переименовать"
+                                    enabled: !settingsVm.tagBusy && tagNameField.text.trim().length > 0
+                                             && tagNameField.text !== tagRow.modelData.name
+                                    text: page.compact ? "" : "Сохранить"
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Сохранить название тега (Enter)"
                                     iconName: "edit"
                                     variant: "ghost"
                                     Accessible.name: "Переименовать тег «" + tagRow.modelData.name + "»"
@@ -250,7 +270,7 @@ ScrollView {
 
                 Label {
                     visible: settingsVm.tagCount === 0
-                    text: "Тегов пока нет. Создайте первый тег для группировки задач."
+                    text: "Добавьте свои теги, например «Работа», «Звонки» или «Жду ответа»."
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
                     color: Theme.textMuted
@@ -264,6 +284,7 @@ ScrollView {
         Panel {
             id: templateManagement
             objectName: "settingsTemplateManagement"
+            visible: page.section === SettingsLayout.Tasks
             Layout.fillWidth: true
             implicitHeight: templateColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -287,7 +308,7 @@ ScrollView {
                             color: Theme.textPrimary
                         }
                         Label {
-                            text: settingsVm.templateNote
+                            text: "Шаблон заполняет поля новой задачи. Изменения шаблона не затронут уже созданные задачи."
                             font.pixelSize: Theme.fontCaption
                             font.family: Theme.fontFamily
                             color: Theme.textMuted
@@ -297,7 +318,8 @@ ScrollView {
                     }
                     Badge { text: String(settingsVm.templateCount) }
                     AppButton {
-                        text: page.compact ? "" : "Создать шаблон"
+                        objectName: "createTemplateButton"
+                        text: page.columnWidth < 540 ? "Создать" : "Создать шаблон"
                         iconName: "plus"
                         variant: "secondary"
                         enabled: !settingsVm.templateBusy
@@ -307,7 +329,7 @@ ScrollView {
                 }
 
                 Label {
-                    visible: settingsVm.templateError.length > 0
+                    visible: !templateEditor.visible && settingsVm.templateError.length > 0
                     text: settingsVm.templateError
                     font.pixelSize: Theme.fontCaption
                     font.family: Theme.fontFamily
@@ -368,6 +390,8 @@ ScrollView {
                                 }
                                 AppButton {
                                     text: page.compact ? "" : "Изменить"
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Изменить шаблон"
                                     iconName: "edit"
                                     variant: "ghost"
                                     enabled: !settingsVm.templateBusy
@@ -378,6 +402,8 @@ ScrollView {
                                 }
                                 AppButton {
                                     text: page.compact ? "" : "Дублировать"
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Дублировать шаблон"
                                     iconName: "plus"
                                     variant: "ghost"
                                     enabled: !settingsVm.templateBusy
@@ -401,8 +427,7 @@ ScrollView {
 
                 Label {
                     visible: settingsVm.templateCount === 0
-                    text: "Шаблонов пока нет. Шаблон предзаполняет редактор "
-                          + "новой задачи или повторяющейся серии."
+                    text: "Сохраните частую задачу, например еженедельный отчёт. Шаблоны доступны только в Planner."
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
                     color: Theme.textMuted
@@ -415,6 +440,7 @@ ScrollView {
         // ---- Локальные серии: диагностика (Phase 3.2A) ----
         Panel {
             objectName: "settingsSeriesDiagnostics"
+            visible: page.section === SettingsLayout.Series
             Layout.fillWidth: true
             implicitHeight: seriesColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -464,16 +490,27 @@ ScrollView {
                         text: "Исключений: " + settingsVm.seriesExceptionCount
                     }
                     Badge {
-                        text: "Горизонт: " + settingsVm.materializationHorizonText
+                        text: "Запланировано до " + settingsVm.materializationHorizonText
                     }
                 }
             }
+        }
+
+        AppButton {
+            objectName: "seriesDetailsButton"
+            visible: page.section === SettingsLayout.Series
+            text: page.showSeriesDetails ? "Скрыть подробности" : "Показать все сведения о сериях"
+            iconName: page.showSeriesDetails ? "chevron-up" : "chevron-down"
+            variant: "ghost"
+            onClicked: page.showSeriesDetails = !page.showSeriesDetails
         }
 
         // ---- Explicit linked Google series diagnostics (Phase 3.2B2) ----
         Panel {
             id: linkedGoogleSeries
             objectName: "settingsLinkedGoogleSeries"
+            visible: page.section === SettingsLayout.Series
+                     && (page.showSeriesDetails || settingsVm.linkedSeriesRows.length > 0 || page.seriesAlert)
             Layout.fillWidth: true
             implicitHeight: linkedGoogleSeriesColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -511,6 +548,7 @@ ScrollView {
                 }
 
                 Flow {
+                    visible: page.showSeriesDetails || page.seriesAlert
                     Layout.fillWidth: true
                     spacing: Theme.spacingSm
                     Badge { text: "Связано: " + settingsVm.linkedSeriesCount }
@@ -606,6 +644,9 @@ ScrollView {
         Panel {
             id: occurrenceSyncPanel
             objectName: "settingsOccurrenceSync"
+            visible: page.section === SettingsLayout.Series
+                     && (page.showSeriesDetails || settingsVm.quarantinedOccurrenceRows.length > 0
+                         || settingsVm.terminalOccurrenceOpsCount > 0)
             Layout.fillWidth: true
             implicitHeight: occurrenceSyncColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -616,7 +657,8 @@ ScrollView {
                 spacing: Theme.spacingMd
 
                 Label {
-                    text: "\u042d\u043a\u0437\u0435\u043c\u043f\u043b\u044f\u0440\u044b \u0441\u0432\u044f\u0437\u0430\u043d\u043d\u044b\u0445 \u0441\u0435\u0440\u0438\u0439 Google"
+                    text: "Отдельные события в сериях Google"
+                    wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontSubtitle
                     font.family: Theme.fontFamily
                     font.weight: Font.DemiBold
@@ -627,13 +669,13 @@ ScrollView {
                 Flow {
                     Layout.fillWidth: true
                     spacing: Theme.spacingSm
-                    Badge { text: "Update: " + settingsVm.pendingOccurrenceUpdateCount }
-                    Badge { text: "Cancel: " + settingsVm.pendingOccurrenceCancelCount }
-                    Badge { text: "Terminal: " + settingsVm.terminalOccurrenceOpsCount }
-                    Badge { text: "Quarantine: " + settingsVm.unresolvedOccurrenceQuarantineCount }
-                    Badge { text: "Remote cancelled: " + settingsVm.remoteCancelledOccurrenceCount }
-                    Badge { text: "Resolved: " + settingsVm.resolvedOccurrenceHistoryCount }
-                    Badge { text: "Exceptions: " + settingsVm.linkedOccurrenceExceptionCount }
+                    Badge { text: "Изменений: " + settingsVm.pendingOccurrenceUpdateCount }
+                    Badge { text: "Отмен: " + settingsVm.pendingOccurrenceCancelCount }
+                    Badge { text: "Ошибок: " + settingsVm.terminalOccurrenceOpsCount }
+                    Badge { text: "Требуют проверки: " + settingsVm.unresolvedOccurrenceQuarantineCount }
+                    Badge { text: "Отменено в Google: " + settingsVm.remoteCancelledOccurrenceCount }
+                    Badge { text: "Обработано: " + settingsVm.resolvedOccurrenceHistoryCount }
+                    Badge { text: "Исключений: " + settingsVm.linkedOccurrenceExceptionCount }
                 }
                 Repeater {
                     model: settingsVm.quarantinedOccurrenceRows
@@ -649,7 +691,7 @@ ScrollView {
                 }
                 Label {
                     visible: settingsVm.quarantinedOccurrenceRows.length === 0
-                    text: "\u041d\u0435\u0440\u0430\u0437\u0440\u0435\u0448\u0451\u043d\u043d\u044b\u0445 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439 \u044d\u043a\u0437\u0435\u043c\u043f\u043b\u044f\u0440\u043e\u0432 \u043d\u0435\u0442."
+                    text: "Все изменения проверены."
                     color: Theme.textMuted
                     Layout.fillWidth: true
                 }
@@ -667,9 +709,9 @@ ScrollView {
         ConfirmDialog {
             id: keepPlannerOccurrenceConfirm
             objectName: "keepPlannerOccurrenceConfirm"
-            headerText: "\u041e\u0441\u0442\u0430\u0432\u0438\u0442\u044c \u0432\u0435\u0440\u0441\u0438\u044e Planner?"
-            message: "\u0422\u0435\u043a\u0443\u0449\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f Google \u0431\u0443\u0434\u0435\u0442 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0438\u0441\u0430\u043d\u0430 \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u0440\u0438 \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0435\u0439 \u0440\u0443\u0447\u043d\u043e\u0439 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0438\u0437\u0430\u0446\u0438\u0438."
-            confirmText: "\u041e\u0441\u0442\u0430\u0432\u0438\u0442\u044c Planner"
+            headerText: "Оставить версию Planner?"
+            message: "При следующей синхронизации версия Planner заменит текущую версию в Google."
+            confirmText: "Оставить Planner"
             onConfirmed: uid => {
                 settingsVm.keepPlannerOccurrence(Number(uid), true)
                 occurrenceConflictDialog.close()
@@ -680,6 +722,8 @@ ScrollView {
         Panel {
             id: conflictResolutionPanel
             objectName: "settingsConflictResolutions"
+            visible: page.section === SettingsLayout.Series
+                     && (page.showSeriesDetails || settingsVm.resolutionHistoryRows.length > 0)
             Layout.fillWidth: true
             implicitHeight: conflictResolutionColumn.implicitHeight
                             + 2 * Theme.spacingLg
@@ -728,6 +772,8 @@ ScrollView {
         Panel {
             id: remoteSplitPanel
             objectName: "settingsRemoteSplits"
+            visible: page.section === SettingsLayout.Series
+                     && (page.showSeriesDetails || settingsVm.remoteSplitRows.length > 0)
             Layout.fillWidth: true
             implicitHeight: remoteSplitColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -804,6 +850,7 @@ ScrollView {
         Panel {
             id: googleSeriesCatalog
             objectName: "settingsGoogleSeriesCatalog"
+            visible: page.section === SettingsLayout.Series
             Layout.fillWidth: true
             implicitHeight: googleSeriesColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -832,7 +879,8 @@ ScrollView {
                             Layout.fillWidth: true
                         }
                         Label {
-                            text: settingsVm.externalSeriesNote
+                            text: page.showSeriesDetails ? settingsVm.externalSeriesNote
+                                  : "Здесь можно проверить правила повторения событий из календаря."
                             font.pixelSize: Theme.fontCaption
                             font.family: Theme.fontFamily
                             color: Theme.textMuted
@@ -844,6 +892,7 @@ ScrollView {
                 }
 
                 Flow {
+                    visible: page.showSeriesDetails || settingsVm.externalSeriesRows.length > 0
                     Layout.fillWidth: true
                     spacing: Theme.spacingSm
                     Badge { text: "Активных: " + settingsVm.externalActiveSeriesCount }
@@ -860,7 +909,8 @@ ScrollView {
                 }
 
                 Label {
-                    text: "Последнее обновление локального каталога: "
+                    visible: page.showSeriesDetails || settingsVm.externalSeriesRows.length > 0
+                    text: "Последнее обновление каталога: "
                           + settingsVm.externalSeriesLastRefresh
                     font.pixelSize: Theme.fontCaption
                     font.family: Theme.fontFamily
@@ -896,14 +946,16 @@ ScrollView {
         // ---- Статус очереди Calendar-синхронизации ----
         SyncErrorsPanel {
             id: syncErrorsPanel
+            visible: page.section === SettingsLayout.Sync && !!vm && vm.hasErrors
             Layout.fillWidth: true
             vm: typeof syncErrorsVm !== "undefined" ? syncErrorsVm : null
             settingsModel: settingsVm
+            onSeriesRequested: page.showSection(SettingsLayout.Series)
         }
 
         Panel {
-            id: syncPanel
             objectName: "settingsSyncPanel"
+            visible: page.section === SettingsLayout.Sync
             Layout.fillWidth: true
             implicitHeight: syncColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -931,7 +983,7 @@ ScrollView {
                         }
                     }
                     Label {
-                        text: "Синхронизация с Google Calendar"
+                        text: "Google Calendar"
                         font.pixelSize: Theme.fontSubtitle
                         font.family: Theme.fontFamily
                         font.weight: Font.DemiBold
@@ -941,183 +993,110 @@ ScrollView {
                         Layout.minimumWidth: 0
                         wrapMode: Text.WordWrap
                     }
-                    AppButton {
-                        text: page.compact ? "" : "Обновить"
-                        variant: "secondary"
-                        iconName: "refresh"
-                        onClicked: settingsVm.refresh()
-                        ToolTip.visible: page.compact && hovered
-                        ToolTip.text: "Обновить локальные данные"
-                    }
-                }
-
-                // Разбивка ожидающих операций по типу (наглядный статус синка).
-                GridLayout {
-                    visible: settingsVm.hasSyncQueue
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    columns: page.compact ? 2 : 4
-                    rowSpacing: Theme.spacingSm
-                    columnSpacing: Theme.spacingSm
-
-                    component OpChip: Rectangle {
-                        property string label: ""
-                        property int value: 0
-                        implicitHeight: 52
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        radius: Theme.radiusMedium
-                        color: Theme.surfaceMuted
-                        border.color: Theme.border
-                        border.width: 1
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: 0
-                            Label {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: String(parent.parent.value)
-                                font.pixelSize: Theme.fontSubtitle
-                                font.family: Theme.fontFamily
-                                font.weight: Font.DemiBold
-                                color: parent.parent.value > 0 ? Theme.warningText : Theme.textPrimary
-                            }
-                            Label {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: parent.parent.label
-                                font.pixelSize: Theme.fontCaption
-                                font.family: Theme.fontFamily
-                                color: Theme.textMuted
-                            }
-                        }
-                    }
-                    OpChip { label: "создать"; value: settingsVm.pendingCreateCount }
-                    OpChip { label: "обновить"; value: settingsVm.pendingUpdateCount }
-                    OpChip { label: "удалить"; value: settingsVm.pendingDeleteCount }
-                    OpChip { label: "нужна помощь"; value: settingsVm.terminalOpsCount }
-                }
-
-                GridLayout {
-                    visible: settingsVm.hasSyncQueue
-                    columns: page.compact ? 1 : 2
-                    columnSpacing: Theme.spacingLg
-                    rowSpacing: Theme.spacingSm
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-
-                    Label {
-                        text: "Всего операций в очереди:"
-                        font.pixelSize: Theme.fontBody
-                        font.family: Theme.fontFamily
-                        color: Theme.textSecondary
-                    }
-                    RowLayout {
-                        spacing: Theme.spacingSm
-                        Layout.minimumWidth: 0
-                        Label {
-                            text: String(settingsVm.pendingOpsCount)
-                            font.pixelSize: Theme.fontBody
-                            font.family: Theme.fontFamily
-                            font.weight: Font.DemiBold
-                            color: settingsVm.pendingOpsCount > 0
-                                   ? Theme.warningText : Theme.textPrimary
-                        }
-                        Badge {
-                            visible: settingsVm.pendingOpsCount > 0
-                            text: "ожидает отправки"
-                            fg: Theme.warningText
-                            bg: Theme.warningSoft
-                        }
-                    }
-
-                    Label {
-                        text: "Последнее локальное изменение:"
-                        font.pixelSize: Theme.fontBody
-                        font.family: Theme.fontFamily
-                        color: Theme.textSecondary
-                    }
-                    Label {
-                        text: settingsVm.lastLocalChange
-                        font.pixelSize: Theme.fontBody
-                        font.family: Theme.fontFamily
-                        color: Theme.textPrimary
-                        Layout.minimumWidth: 0
-                    }
-
-                    Label {
-                        text: "Курсор pull-а:"
-                        font.pixelSize: Theme.fontBody
-                        font.family: Theme.fontFamily
-                        color: Theme.textSecondary
-                    }
-                    Label {
-                        text: settingsVm.syncCursor
-                        font.pixelSize: Theme.fontBody
-                        font.family: Theme.fontFamily
-                        color: Theme.textPrimary
-                        elide: Text.ElideMiddle
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
+                    Badge {
+                        text: settingsVm.googleConnected ? "Подключён" : "Не подключён"
+                        fg: settingsVm.googleConnected ? Theme.success : Theme.textSecondary
+                        bg: settingsVm.googleConnected ? Theme.successSoft : Theme.surfaceMuted
                     }
                 }
 
                 Label {
-                    visible: !settingsVm.hasSyncQueue
-                    text: "Очередь синхронизации не создана (демо-режим в памяти)."
+                    visible: !settingsVm.googleConnected
+                    text: !settingsVm.hasSyncQueue
+                          ? "В демо-режиме синхронизация недоступна."
+                          : settingsVm.hasClientSecret
+                            ? "Войдите в браузере с тестовым аккаунтом. При обмене запланированные задачи появятся в Google, а события календаря — в Planner."
+                            : settingsVm.clientSecretPath.length > 0
+                              ? "Скачайте файл OAuth для настольного приложения в Google Cloud Console. Сохраните его по указанному пути и нажмите «Проверить файл»."
+                              : settingsVm.connectionStatusText
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
-                    color: Theme.textMuted
-                    wrapMode: Text.WordWrap
+                    color: Theme.textSecondary
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
                 }
 
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
-
-                // ---- Подключение, автоматический и ручной синк ----
-
-                // Статус подключения (только файлы изолированного профиля).
-                RowLayout {
+                ColumnLayout {
+                    visible: !settingsVm.hasClientSecret && settingsVm.clientSecretPath.length > 0
+                             && settingsVm.hasSyncQueue
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
                     spacing: Theme.spacingSm
-
-                    Rectangle {
-                        implicitWidth: 22
-                        implicitHeight: 22
-                        radius: height / 2
-                        color: settingsVm.googleConnected
-                               ? Theme.successSoft : Theme.surfacePressed
-                        Layout.alignment: Qt.AlignTop
-                        AppIcon {
-                            anchors.centerIn: parent
-                            name: settingsVm.googleConnected ? "check" : "info"
-                            size: 13
-                            color: settingsVm.googleConnected
-                                   ? Theme.success : Theme.textMuted
+                    TextEdit {
+                        id: secretPath
+                        objectName: "googleSetupPath"
+                        text: settingsVm.clientSecretPath
+                        textFormat: TextEdit.PlainText
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody
+                        font.weight: Font.DemiBold
+                        Accessible.name: "Путь к файлу подключения Google"
+                    }
+                    Flow {
+                        spacing: Theme.spacingSm
+                        Layout.fillWidth: true
+                        AppButton {
+                            objectName: "checkGoogleFileButton"
+                            text: "Проверить файл"
+                            iconName: "refresh"
+                            variant: "primary"
+                            onClicked: {
+                                settingsVm.refresh()
+                                missingFile.visible = !settingsVm.hasClientSecret
+                            }
+                        }
+                        AppButton {
+                            objectName: "copyGooglePathButton"
+                            text: copyReset.running ? "Скопировано" : "Скопировать путь"
+                            onClicked: {
+                                secretPath.selectAll()
+                                secretPath.copy()
+                                secretPath.deselect()
+                                copyReset.restart()
+                            }
+                            Timer { id: copyReset; interval: 1600 }
                         }
                     }
                     Label {
-                        text: settingsVm.connectionStatusText
-                        font.pixelSize: Theme.fontBody
+                        id: missingFile
+                        objectName: "googleFileCheckResult"
+                        visible: false
+                        text: "Файл не найден. Проверьте путь и имя client_secret.json."
+                        color: Theme.danger
+                        font.pixelSize: Theme.fontCaption + 1
                         font.family: Theme.fontFamily
-                        color: Theme.textPrimary
                         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 0
+                        Accessible.role: Accessible.AlertMessage
                     }
                 }
+
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
                 Switch {
                     objectName: "autoSyncSwitch"
                     text: "Синхронизировать автоматически"
                     checked: settingsVm.autoSyncEnabled
                     enabled: settingsVm.hasSyncQueue
-                    onToggled: settingsVm.setAutoSyncEnabled(checked)
+                    onToggled: {
+                        settingsVm.setAutoSyncEnabled(checked)
+                        checked = Qt.binding(function() { return settingsVm.autoSyncEnabled })
+                    }
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
                     Accessible.name: text
                     Layout.fillWidth: true
                 }
                 Label {
-                    text: settingsVm.syncStatusText
+                    text: settingsVm.googleConnected ? settingsVm.syncStatusText
+                          : settingsVm.autoSyncEnabled && settingsVm.hasSyncQueue
+                            ? "Обмен начнётся после подключения Google. До этого задачи останутся на компьютере."
+                            : settingsVm.syncStatusText
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
                     color: Theme.textSecondary
@@ -1127,6 +1106,7 @@ ScrollView {
 
                 // Подключение и немедленное обновление по требованию.
                 RowLayout {
+                    visible: settingsVm.hasSyncQueue && (settingsVm.hasClientSecret || settingsVm.googleConnected)
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: Theme.spacingSm
@@ -1144,9 +1124,6 @@ ScrollView {
                         loading: settingsVm.connectRunning
                         enabled: settingsVm.connectEnabled
                         onClicked: settingsVm.connectGoogle()
-                        ToolTip.visible: hovered && !settingsVm.hasClientSecret
-                        ToolTip.text: "Сначала положите client_secret.json в:\n"
-                                      + settingsVm.clientSecretPath
                     }
                     AppButton {
                         objectName: "syncNowButton"
@@ -1180,7 +1157,7 @@ ScrollView {
                     Layout.minimumWidth: 0
 
                     Label {
-                        text: "Последний успешный синк:"
+                        text: "Последняя синхронизация:"
                         font.pixelSize: Theme.fontBody
                         font.family: Theme.fontFamily
                         color: Theme.textSecondary
@@ -1225,7 +1202,9 @@ ScrollView {
                 }
 
                 Label {
-                    text: settingsVm.manualSyncNote
+                    visible: settingsVm.pendingOpsCount > 0 || settingsVm.terminalOpsCount > 0
+                    text: "Ожидают отправки · " + settingsVm.pendingOpsCount
+                          + "     Ошибки · " + settingsVm.terminalOpsCount
                     font.pixelSize: Theme.fontCaption
                     font.family: Theme.fontFamily
                     color: Theme.textMuted
@@ -1239,6 +1218,7 @@ ScrollView {
         // ---- Диагностика (локально, без токенов) ----
         Panel {
             objectName: "settingsDiagnosticsPanel"
+            visible: page.section === SettingsLayout.Data
             Layout.fillWidth: true
             implicitHeight: diagColumn.implicitHeight + 2 * Theme.spacingLg
 
@@ -1272,9 +1252,8 @@ ScrollView {
                     Item { Layout.fillWidth: true }
                     AppButton {
                         id: copyButton
-                        text: page.compact
-                              ? ""
-                              : (copyButton.copied ? "Скопировано" : "Копировать")
+                        text: copyButton.copied ? "Скопировано" : "Копировать"
+                        Accessible.name: "Копировать диагностику"
                         property bool copied: false
                         variant: "secondary"
                         iconName: "check"
@@ -1296,7 +1275,7 @@ ScrollView {
                 }
 
                 GridLayout {
-                    columns: page.compact ? 1 : 2
+                    columns: page.columnWidth < 540 ? 1 : 2
                     columnSpacing: Theme.spacingLg
                     rowSpacing: Theme.spacingSm
                     Layout.fillWidth: true
@@ -1314,15 +1293,30 @@ ScrollView {
                         color: Theme.textPrimary
                     }
 
+                    DiagKey { text: "Последнее изменение на компьютере:" }
+                    DiagVal { text: settingsVm.lastLocalChange }
+                    DiagKey { text: "Метка синхронизации:" }
+                    DiagVal {
+                        text: settingsVm.syncCursor.startsWith("—") ? "Обмена ещё не было" : settingsVm.syncCursor
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                    }
                     DiagKey { text: "Версия схемы БД:" }
                     DiagVal { text: String(settingsVm.schemaVersion) }
                     DiagKey { text: "Задач (активных):" }
                     DiagVal { text: String(settingsVm.taskCount) }
-                    DiagKey { text: "Ежедневных задач:" }
+                    DiagKey { text: "Регулярных задач:" }
                     DiagVal { text: String(settingsVm.dailyTaskCount) }
                     DiagKey { text: "Операций в очереди:" }
                     DiagVal { text: String(settingsVm.pendingOpsCount) }
-                    DiagKey { text: "Dead-letter:" }
+                    DiagKey { text: "Создать / обновить / удалить:" }
+                    DiagVal {
+                        text: settingsVm.pendingCreateCount + " / " + settingsVm.pendingUpdateCount
+                              + " / " + settingsVm.pendingDeleteCount
+                    }
+                    DiagKey { text: "Не удалось отправить:" }
                     DiagVal { text: String(settingsVm.terminalOpsCount) }
                     DiagKey { text: "Google-серий (активных):" }
                     DiagVal { text: String(settingsVm.externalActiveSeriesCount) }
@@ -1330,7 +1324,7 @@ ScrollView {
                     DiagVal { text: String(settingsVm.externalUnsupportedSeriesCount) }
                     DiagKey { text: "Google-серий (отменённых):" }
                     DiagVal { text: String(settingsVm.externalCancelledSeriesCount) }
-                    DiagKey { text: "Возможных старых импортов мастера:" }
+                    DiagKey { text: "Ранее импортированных серий:" }
                     DiagVal { text: String(settingsVm.possibleLegacyMasterImportCount) }
                     DiagKey { text: "Обновление каталога серий:" }
                     DiagVal { text: settingsVm.externalSeriesLastRefresh }
@@ -1349,11 +1343,12 @@ ScrollView {
 
         // ---- Справка о синхронизации и локальных полях ----
         Rectangle {
+            visible: page.section === SettingsLayout.Sync
             Layout.fillWidth: true
             radius: Theme.radiusMedium
             implicitHeight: noteRow.implicitHeight + 2 * Theme.spacingMd
-            color: Theme.warningSoft
-            border.color: Theme.warningSoftBorder
+            color: Theme.accentSoft
+            border.color: Theme.accentSoftBorder
             border.width: 1
 
             RowLayout {
@@ -1365,27 +1360,29 @@ ScrollView {
                 AppIcon {
                     name: "info"
                     size: 18
-                    color: Theme.warningText
+                    color: Theme.accent
                     Layout.alignment: Qt.AlignTop
                 }
                 Label {
-                    text: settingsVm.syncNote
+                    text: settingsVm.autoSyncEnabled ? settingsVm.syncNote
+                          : "Автоматический обмен выключен. После подключения нажмите «Синхронизировать сейчас», чтобы отправить и получить изменения. Задачи без даты и отметки о выполнении останутся в Planner."
                     wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontCaption + 1
                     font.family: Theme.fontFamily
-                    color: Theme.warningText
+                    color: Theme.textSecondary
                     Layout.fillWidth: true
                 }
             }
         }
 
         SettingRow {
-            name: "Мобильная версия"
-            value: "Запланированные задачи доступны в Google Calendar на телефоне после синхронизации. Изменения из Google появляются в Planner, пока приложение открыто и включена автосинхронизация."
+            visible: page.section === SettingsLayout.Sync
+            name: "Планирование с телефона"
+            value: "После обмена задачи с датой появятся в Google Calendar на телефоне. Чтобы получать изменения в Planner автоматически, оставьте приложение открытым и включите автосинхронизацию."
             iconName: "calendar"
         }
 
-        Item { implicitHeight: Theme.spacingXl }
+        Item { implicitHeight: 1; Layout.fillWidth: true }
     }
 
     ConfirmDialog {
@@ -1404,7 +1401,9 @@ ScrollView {
 
     TemplateEditorDialog {
         id: templateEditor
-        settingsVm: settingsVm
+        objectName: "settingsTemplateEditor"
+        settingsVm: page.settingsModel
+        onClosed: page.settingsModel.clearTemplateError()
         actionsVm: todayVm
     }
 }

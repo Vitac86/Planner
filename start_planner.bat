@@ -1,79 +1,55 @@
 @echo off
-setlocal EnableExtensions
-
-rem ---------------------------------------------------------------------------
-rem Planner (PySide6 + QML) launcher.
-rem Double-click this file in Explorer to start the application.
-rem Interpreter order: .venv\Scripts\python.exe -> py -3 -> python
-rem ---------------------------------------------------------------------------
-
-rem UTF-8 console + interpreter I/O so Cyrillic output renders correctly.
-chcp 65001 >nul 2>&1
+setlocal EnableExtensions DisableDelayedExpansion
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
+pushd "%~dp0" || goto :badFolder
 
-rem Always operate relative to this script, never a hard-coded path.
-cd /d "%~dp0" || (
-  echo [ERROR] Cannot change directory to "%~dp0".
-  pause
-  exit /b 1
-)
+if not exist "run_desktop.py" goto :incomplete
 
-set "APP=%~dp0run_desktop.py"
-if not exist "%APP%" (
-  echo [ERROR] run_desktop.py not found next to this launcher:
-  echo         "%APP%"
-  pause
-  exit /b 1
-)
+rem Prefer the local environment. Never install packages during startup.
+set "CHECK_VERSION=import sys; sys.exit(sys.version_info < (3, 11))"
+set "PY=.venv\Scripts\python.exe"
+if exist "%PY%" goto :localPython
+set "PY=venv\Scripts\python.exe"
+if exist "%PY%" goto :localPython
+set "PY=py -3"
+%PY% -I -c "%CHECK_VERSION%" >nul 2>&1 && goto :checkQt
+set "PY=python"
+%PY% -I -c "%CHECK_VERSION%" >nul 2>&1 && goto :checkQt
+echo Install Python 3.11 or newer from https://www.python.org/downloads/
+echo Then run setup_planner.bat.
+goto :failed
 
-rem --- 1) project virtual environment (preferred) ----------------------------
-set "PY="
-if exist "%~dp0.venv\Scripts\python.exe" set "PY="%~dp0.venv\Scripts\python.exe""
-if not defined PY if exist "%~dp0venv\Scripts\python.exe" set "PY="%~dp0venv\Scripts\python.exe""
+:localPython
+%PY% -I -c "%CHECK_VERSION%" >nul 2>&1 && goto :checkQt
+echo This project's Python environment is unusable or older than 3.11.
+echo Close Planner, rename the old environment and run setup_planner.bat.
+goto :failed
 
-rem --- 2) py launcher --------------------------------------------------------
-if not defined PY (
-  py -3 -c "import sys" >nul 2>&1 && set "PY=py -3"
-)
+:checkQt
+%PY% -c "from PySide6 import QtQml, QtQuick, QtQuickControls2" >nul 2>&1
+if errorlevel 1 goto :missingQt
 
-rem --- 3) python on PATH -----------------------------------------------------
-if not defined PY (
-  python -c "import sys" >nul 2>&1 && set "PY=python"
-)
-
-if not defined PY (
-  echo [ERROR] Python 3 not found.
-  echo         Install Python 3.11+ from https://www.python.org/downloads/
-  echo         or create a virtual environment in this folder:
-  echo             python -m venv .venv
-  echo             .venv\Scripts\python.exe -m pip install -r requirements.txt
-  pause
-  exit /b 1
-)
-
-rem --- dependency check (fast import probe, never reinstalls) ----------------
-%PY% -c "import PySide6" >nul 2>&1
-if errorlevel 1 (
-  echo [ERROR] PySide6 is not installed for the selected interpreter:
-  %PY% -c "import sys; print('        ' + sys.executable)" 2>nul
-  echo.
-  echo         Install the dependencies with:
-  echo             python -m pip install -r requirements.txt
-  echo.
-  pause
-  exit /b 1
-)
-
-rem --- launch (attached, so startup errors stay visible) ---------------------
-%PY% -u "%APP%" %*
+%PY% -X utf8 -u "run_desktop.py" %*
 set "RC=%ERRORLEVEL%"
-
-rem Pause only on failure; a clean exit closes the window silently.
-if not "%RC%"=="0" (
-  echo.
-  echo [ERROR] Planner exited with code %RC%.
-  pause
-)
-
+if "%RC%"=="0" goto :done
+echo Planner exited with code %RC%. Check the error above.
+pause
+:done
+popd
 endlocal & exit /b %RC%
+
+:missingQt
+echo Cannot load PySide6. Run setup_planner.bat and try again.
+goto :failed
+:incomplete
+echo Missing run_desktop.py. Extract the entire ZIP before starting Planner.
+:failed
+popd
+pause
+exit /b 1
+
+:badFolder
+echo Cannot open the Planner folder. Extract the ZIP to a writable location.
+pause
+exit /b 1

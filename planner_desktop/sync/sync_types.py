@@ -71,9 +71,8 @@ class CalendarEvent:
     # Matching provider wall-clock end. Transported masters need both bounds
     # to round-trip independently of the computer's local timezone.
     recurrence_end: Optional[Union[date, datetime]] = None
-    # Hidden application metadata on the calendar-local event copy.  Ordinary
-    # Task mapping leaves it empty; B2 recurring-master writes use only the
-    # Planner ownership/revision/hash markers defined in series_calendar_link.
+    # Private metadata on the calendar-local event copy. The sync engine
+    # attaches an ordinary insert reservation or recurring ownership markers.
     private_extended_properties: Dict[str, str] = field(default_factory=dict)
     # Complete provider resource for safe recurring-instance quarantine and
     # full-resource updates. Ordinary/master code may ignore it.
@@ -118,6 +117,8 @@ class CalendarPullStats:
     # Phase 3.2B3C2: pull-side unexpected changes while a durable adoption
     # claim is active.
     adoption_conflicts_detected: int = 0
+    daily_conflicts: int = 0
+    daily_pulled: int = 0
 
 
 @dataclass
@@ -174,6 +175,14 @@ class TerminalGatewayError(CalendarGatewayError):
     Операция сразу помечается terminal (dead-letter) и больше
     не выбирается в push.
     """
+
+
+class EventVersionChanged(TerminalGatewayError):
+    """A conditional ordinary-event write encountered another version."""
+
+
+class EventAlreadyExists(TerminalGatewayError):
+    """An insert needs reconciliation against its reserved Google ID."""
 
 
 class RemoteMasterConflictError(CalendarGatewayError):

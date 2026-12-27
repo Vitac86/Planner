@@ -73,6 +73,10 @@ RESCHEDULE_RECURRING_ERROR = (
     "Название, заметки, приоритет и выполненное состояние менять можно."
 )
 TASK_PRESET_UNAVAILABLE_ERROR = "Это действие планирования недоступно для задачи."
+MULTI_DAY_TIME_ERROR = (
+    "Этот перенос сократит многодневное событие. Выберите другую дату "
+    "или измените время и длительность в редакторе."
+)
 INVALID_DURATION_ERROR = "Длительность должна быть больше нуля."
 INTERACTION_SAVE_ERROR = "Не удалось сохранить изменение календаря"
 TIMED_TASK_REQUIRED_ERROR = "Для этого действия нужна задача со временем."
@@ -351,7 +355,8 @@ class DesktopTaskService:
 
         becoming_unscheduled = not command.add_to_calendar and task.start is not None
         recurring = task.google_calendar_recurring_event_id is not None
-        if recurring and not self._recurring_schedule_matches(task, command):
+        same_schedule = self._editor_schedule_matches(task, command)
+        if recurring and not same_schedule:
             error = (
                 UNSCHEDULE_RECURRING_ERROR
                 if becoming_unscheduled
@@ -361,7 +366,6 @@ class DesktopTaskService:
 
         old_title = task.title
         old_notes = task.notes
-        old_schedule = (task.start, task.end, task.duration_minutes, task.is_all_day)
         original = deepcopy(task)
 
         apply_editor_fields(command, task)
@@ -373,24 +377,18 @@ class DesktopTaskService:
                 is_all_day=False, unschedule=True, previous=original,
             )
 
-        # У recurring-instance расписание только проверяется выше, но не
-        # пересобирается из минутной формы: так текстовая правка не теряет
-        # секунды/timezone исходного Calendar-события.
-        if recurring:
-            if not calendar_text_changed:
-                return self._save_editor_local_fields(task, original)
-            return TaskOperationResult(task=self.update_task(task, previous=original))
-
-        if command.add_to_calendar:
+        # The editor cannot represent all-day end dates, seconds or timezones.
+        # Preserve those fields on edits that leave the visible schedule alone.
+        if command.add_to_calendar and not same_schedule:
             start, end, duration, is_all_day = schedule_from_command(command)
+            if is_all_day and start is not None:
+                end = start + self._all_day_duration(original)
             task.start = start
             task.end = end
             task.duration_minutes = duration
             task.is_all_day = is_all_day
 
-        schedule_changed = old_schedule != (
-            task.start, task.end, task.duration_minutes, task.is_all_day
-        )
+        schedule_changed = self._schedule_tuple(original) != self._schedule_tuple(task)
         # Приоритет и completed — строго локальные поля. Calendar update нужен
         # только для текста события или реального изменения расписания.
         if not calendar_text_changed and not schedule_changed:
@@ -398,39 +396,33 @@ class DesktopTaskService:
         return TaskOperationResult(task=self.update_task(task, previous=original))
 
     @staticmethod
-    def _recurring_schedule_matches(
+    def _editor_schedule_matches(
         task: Task, command: TaskEditorCommand
     ) -> bool:
-        """Совпадает ли расписание формы с видимым расписанием instance.
-
-        Форма хранит точность до минуты, поэтому сравниваются те же значения,
-        которые пользователь видел в editor payload. Само расписание recurring
-        при сохранении не переназначается.
-        """
+        """Сравниваем только те поля расписания, которые есть в редакторе."""
         if task.start is None or not command.add_to_calendar:
             return False
         if bool(command.is_all_day) != task.is_all_day:
             return False
 
-        start, end, duration, is_all_day = schedule_from_command(command)
-        if is_all_day:
-            return (
-                start is not None
-                and end is not None
-                and task.end is not None
-                and start.date() == task.start.date()
-                and end.date() == task.end.date()
-                and task.duration_minutes is None
-            )
-        if start is None or end is None or task.end is None:
+        start, _, duration, is_all_day = schedule_from_command(command)
+        if start is None or start.date() != task.start.date():
             return False
-        return (
-            start.strftime("%Y-%m-%d %H:%M")
-            == task.start.strftime("%Y-%m-%d %H:%M")
-            and end.strftime("%Y-%m-%d %H:%M")
-            == task.end.strftime("%Y-%m-%d %H:%M")
+        return is_all_day or (
+            start.hour == task.start.hour and start.minute == task.start.minute
             and duration == task.duration_minutes
         )
+
+    @staticmethod
+    def _all_day_duration(task: Task) -> timedelta:
+        """All-day end dates are exclusive. Moving a range keeps its length."""
+        if task.is_all_day and task.start is not None and task.end is not None:
+            return max(timedelta(days=1), task.end.date() - task.start.date())
+        return timedelta(days=1)
+
+    @classmethod
+    def is_multi_day_all_day(cls, task: Task) -> bool:
+        return cls._all_day_duration(task) > timedelta(days=1)
 
     # ---- расписание --------------------------------------------------------------
 
@@ -457,7 +449,7 @@ class DesktopTaskService:
             start = start.replace(hour=0, minute=0, second=0, microsecond=0)
             task.start = start
             task.duration_minutes = None
-            task.end = start + timedelta(days=1)
+            task.end = start + self._all_day_duration(original)
         else:
             task.start = start
             previous_duration = (
@@ -665,15 +657,12 @@ class DesktopTaskService:
             return TaskOperationResult(errors=[RECURRING_INTERACTION_ERROR])
         if self._is_local_series_occurrence(task):
             return TaskOperationResult(errors=[self._series_interaction_error(task)])
-        span = 1
-        if task.is_all_day and task.start is not None and task.end is not None:
-            span = max(1, (task.end.date() - task.start.date()).days)
         tzinfo = task.start.tzinfo if task.start is not None else None
         start = datetime.combine(target_date, time.min, tzinfo=tzinfo)
         return self._commit_schedule_change(
             task,
             start=start,
-            end=start + timedelta(days=span),
+            end=start + self._all_day_duration(task),
             duration_minutes=None,
             is_all_day=True,
         )
@@ -885,6 +874,8 @@ class DesktopTaskService:
             return TaskOperationResult(errors=[result.error])
         if result.mode == scheduling.MODE_NONE:
             return self.unschedule_task(uid)
+        if result.mode == scheduling.MODE_TIMED and self.is_multi_day_all_day(task):
+            return TaskOperationResult(errors=[MULTI_DAY_TIME_ERROR])
 
         target_date = datetime.strptime(result.date_text, "%Y-%m-%d").date()
         if result.mode == scheduling.MODE_ALL_DAY:
@@ -939,6 +930,8 @@ class DesktopTaskService:
             )
         except ValueError as exc:
             return TaskOperationResult(errors=[str(exc)])
+        if not plan.is_all_day and self.is_multi_day_all_day(task):
+            return TaskOperationResult(errors=[MULTI_DAY_TIME_ERROR])
         updated = self.schedule_task(
             uid,
             plan.start,

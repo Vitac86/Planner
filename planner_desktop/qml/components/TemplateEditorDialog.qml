@@ -21,6 +21,7 @@ Dialog {
     property string templateUid: ""
     property string templateKind: "ordinary"
     property string scheduleMode: "none"
+    readonly property bool compact: parent && parent.height < 670
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -29,7 +30,7 @@ Dialog {
     width: Math.min(600, (parent ? parent.width : 600) - 48)
     height: Math.min(implicitHeight,
                      Math.max(380, (parent ? parent.height : 720) - 32))
-    padding: Theme.spacingXl
+    padding: compact ? Theme.spacingLg : Theme.spacingXl
     closePolicy: Popup.CloseOnEscape
 
     Overlay.modal: Rectangle {
@@ -41,7 +42,7 @@ Dialog {
         color: Theme.surface
         border.color: Theme.border
         border.width: 1
-        layer.enabled: true
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.shadowColor
@@ -60,6 +61,7 @@ Dialog {
     }
 
     function _resetForm(data) {
+        formScroll.contentItem.contentY = 0
         nameField.text = data.name || ""
         titleField.text = data.title || ""
         notesArea.text = data.notes || ""
@@ -69,7 +71,7 @@ Dialog {
         timeField.timeText = data.timeText || ""
         durationField.text = data.durationText || ""
         tagPicker.reset(data.tagIds || [])
-        ruleEditor.reset(data.rule || {}, "custom")
+        ruleEditor.reset(data.rule || {}, data.kind === "recurring" ? "custom" : "every_day")
         dialog._updateRuleSummary()
         if (dialog.settingsVm)
             dialog.settingsVm.clearTemplateError()
@@ -131,67 +133,88 @@ Dialog {
         ruleEditor.errorText = res.ok ? "" : res.error
     }
 
+    function clearError() {
+        if (dialog.settingsVm && dialog.settingsVm.templateError.length)
+            dialog.settingsVm.clearTemplateError()
+    }
+
     function submit() {
-        if (!settingsVm || settingsVm.templateBusy)
+        if (!settingsVm || settingsVm.templateBusy || !tagPicker.finishInput())
             return
         var ok = dialog.isEdit
                  ? settingsVm.updateTemplate(dialog.templateUid, dialog._payload())
                  : settingsVm.createTemplate(dialog._payload())
-        if (ok)
+        if (ok) {
             dialog.close()
+        } else if (!nameField.text.trim()) {
+            nameField.forceActiveFocus()
+        } else if (!titleField.text.trim()) {
+            titleField.forceActiveFocus()
+        } else if (dialog.scheduleMode === "timed" && !timeField.validTime) {
+            timeField.focusInput()
+        }
     }
 
     contentItem: ColumnLayout {
         spacing: Theme.spacingMd
 
-        ScrollView {
+        RowLayout {
+            spacing: Theme.spacingSm
+            Layout.fillWidth: true
+
+            AppIcon { name: "template"; size: 19; color: Theme.accent }
+            Label {
+                text: dialog.isEdit ? "Редактировать шаблон" : "Новый шаблон"
+                font.pixelSize: Theme.fontTitle
+                font.family: Theme.fontFamily
+                font.weight: Font.DemiBold
+                color: Theme.textPrimary
+                Layout.fillWidth: true
+            }
+            IconButton {
+                iconName: "close"
+                tip: "Закрыть (Esc)"
+                onClicked: dialog.close()
+            }
+        }
+
+        SettingsScrollView {
             id: formScroll
+            objectName: "templateFormScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            implicitHeight: formColumn.implicitHeight
-            contentWidth: availableWidth
-            clip: true
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Layout.minimumHeight: 0
+            implicitHeight: formColumn.implicitHeight + 8
+            contentHeight: implicitHeight
 
             ColumnLayout {
                 id: formColumn
-                width: formScroll.availableWidth
-                spacing: Theme.spacingMd
-
-                RowLayout {
-                    spacing: Theme.spacingSm
-                    Layout.fillWidth: true
-
-                    AppIcon { name: "template"; size: 19; color: Theme.accent }
-                    Label {
-                        text: dialog.isEdit ? "Редактировать шаблон" : "Новый шаблон"
-                        font.pixelSize: Theme.fontTitle
-                        font.family: Theme.fontFamily
-                        font.weight: Font.DemiBold
-                        color: Theme.textPrimary
-                        Layout.fillWidth: true
-                    }
-                    IconButton {
-                        iconName: "close"
-                        tip: "Закрыть (Esc)"
-                        onClicked: dialog.close()
-                    }
-                }
+                x: 4
+                y: 4
+                width: formScroll.availableWidth - 14
+                spacing: dialog.compact ? Theme.spacingSm : Theme.spacingMd
 
                 AppTextField {
                     id: nameField
+                    objectName: "templateNameInput"
+                    onTextEdited: dialog.clearError()
+                    Accessible.name: "Название шаблона"
                     placeholderText: "Название шаблона (до 60 символов)"
                     maximumLength: 60
                     Layout.fillWidth: true
                 }
 
                 SegmentedControl {
+                    objectName: "templateKindChoice"
                     current: dialog.templateKind
                     options: [
                         { label: "Обычная задача", value: "ordinary" },
                         { label: "Повторяющаяся серия", value: "recurring" }
                     ]
                     onSelected: value => {
+                        dialog.clearError()
+                        if (value === "recurring" && dialog.scheduleMode === "none")
+                            dialog.scheduleMode = "allday"
                         dialog.templateKind = value
                         dialog._updateRuleSummary()
                     }
@@ -199,13 +222,16 @@ Dialog {
 
                 AppTextField {
                     id: titleField
+                    objectName: "templateTitleInput"
+                    onTextEdited: dialog.clearError()
+                    Accessible.name: "Заголовок задачи"
                     placeholderText: "Заголовок задачи"
                     Layout.fillWidth: true
                 }
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 64
+                    Layout.preferredHeight: dialog.compact ? 48 : 64
                     radius: Theme.radiusSmall
                     color: Theme.surface
                     border.color: notesArea.activeFocus ? Theme.accent : Theme.border
@@ -229,47 +255,50 @@ Dialog {
                     }
                 }
 
-                RowLayout {
-                    spacing: Theme.spacingSm
+                GridLayout {
+                    columns: 2
+                    rowSpacing: Theme.spacingXs
+                    columnSpacing: Theme.spacingLg
                     Layout.fillWidth: true
 
                     Label {
                         text: "Приоритет"
-                        font.pixelSize: Theme.fontCaption
+                        font.pixelSize: Theme.fontCaption + 1
                         font.family: Theme.fontFamily
                         color: Theme.textSecondary
                     }
-                    ComboBox {
+                    Label {
+                        text: "Планирование"
+                        font.pixelSize: Theme.fontCaption + 1
+                        font.family: Theme.fontFamily
+                        color: Theme.textSecondary
+                    }
+                    AppComboBox {
                         id: priorityCombo
                         model: ["Нет", "Низкий", "Средний", "Высокий"]
                         Accessible.name: "Приоритет шаблона"
+                        implicitHeight: 36
+                        Layout.preferredWidth: 156
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody
                     }
-                    Item { Layout.fillWidth: true }
-                }
-
-                Label {
-                    text: "Планирование по умолчанию"
-                    font.pixelSize: Theme.fontCaption
-                    font.family: Theme.fontFamily
-                    font.weight: Font.DemiBold
-                    color: Theme.textMuted
-                }
-
-                SegmentedControl {
-                    current: dialog.scheduleMode
-                    options: dialog.templateKind === "recurring"
-                        ? [
-                            { label: "Весь день", value: "allday" },
-                            { label: "Со временем", value: "timed" }
-                          ]
-                        : [
-                            { label: "Без даты", value: "none" },
-                            { label: "Весь день", value: "allday" },
-                            { label: "Со временем", value: "timed" }
-                          ]
-                    onSelected: value => {
-                        dialog.scheduleMode = value
-                        dialog._updateRuleSummary()
+                    SegmentedControl {
+                        current: dialog.scheduleMode
+                        options: dialog.templateKind === "recurring"
+                            ? [
+                                { label: "Весь день", value: "allday" },
+                                { label: "Со временем", value: "timed" }
+                              ]
+                            : [
+                                { label: "Без даты", value: "none" },
+                                { label: "Весь день", value: "allday" },
+                                { label: "Со временем", value: "timed" }
+                              ]
+                        onSelected: value => {
+                            dialog.clearError()
+                            dialog.scheduleMode = value
+                            dialog._updateRuleSummary()
+                        }
                     }
                 }
 
@@ -286,7 +315,10 @@ Dialog {
                     }
                     TimePickerField {
                         id: timeField
-                        onTimeTextChanged: dialog._updateRuleSummary()
+                        onTimeTextChanged: {
+                            dialog.clearError()
+                            dialog._updateRuleSummary()
+                        }
                     }
                     Label {
                         text: "Длительность, мин."
@@ -296,6 +328,10 @@ Dialog {
                     }
                     AppTextField {
                         id: durationField
+                        onTextChanged: {
+                            dialog.clearError()
+                            dialog._updateRuleSummary()
+                        }
                         placeholderText: "60"
                         validator: IntValidator { bottom: 1; top: 1440 }
                         Layout.preferredWidth: 80
@@ -321,7 +357,10 @@ Dialog {
                         presets: dialog.actionsVm ? dialog.actionsVm.recurrencePresets : []
                         customVisible: true
                         Layout.fillWidth: true
-                        onRuleEdited: dialog._updateRuleSummary()
+                        onRuleEdited: {
+                            dialog.clearError()
+                            dialog._updateRuleSummary()
+                        }
                     }
                 }
 
@@ -336,37 +375,26 @@ Dialog {
                 }
 
                 Label {
-                    text: "Шаблон хранится только в Planner Desktop и не "
-                          + "синхронизируется с Google Calendar."
+                    text: "Шаблон хранится только в Planner."
                     font.pixelSize: Theme.fontCaption
                     font.family: Theme.fontFamily
                     color: Theme.textMuted
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
-
-                Rectangle {
-                    visible: templateErrorLabel.text.length > 0
-                    Layout.fillWidth: true
-                    implicitHeight: templateErrorLabel.implicitHeight + 2 * Theme.spacingSm
-                    radius: Theme.radiusSmall
-                    color: Theme.dangerSoft
-                    border.color: Qt.alpha(Theme.danger, 0.35)
-                    border.width: 1
-
-                    Label {
-                        id: templateErrorLabel
-                        anchors.fill: parent
-                        anchors.margins: Theme.spacingSm
-                        text: dialog.settingsVm ? dialog.settingsVm.templateError : ""
-                        font.pixelSize: Theme.fontCaption
-                        font.family: Theme.fontFamily
-                        color: Theme.danger
-                        wrapMode: Text.WordWrap
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
             }
+        }
+
+        Label {
+            objectName: "templateErrorLabel"
+            visible: text.length > 0
+            text: dialog.settingsVm ? dialog.settingsVm.templateError : ""
+            font.pixelSize: Theme.fontBody
+            font.family: Theme.fontFamily
+            color: Theme.danger
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            Layout.fillWidth: true
+            Accessible.role: Accessible.AlertMessage
         }
 
         RowLayout {
@@ -380,6 +408,7 @@ Dialog {
                 onClicked: dialog.close()
             }
             AppButton {
+                objectName: "templateSubmitButton"
                 text: dialog.isEdit ? "Сохранить" : "Создать шаблон"
                 variant: "primary"
                 iconName: dialog.isEdit ? "check" : "plus"

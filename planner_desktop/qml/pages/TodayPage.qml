@@ -5,22 +5,36 @@ import QtQuick.Layouts
 import "../components"
 import "../theme"
 
-ScrollView {
+Item {
     id: page
-    contentWidth: availableWidth
-    clip: true
-
-    // Режим раскладки считает Python (domain/layout.py): compact/normal/wide.
-    // wide — две колонки (список + правая сводка/инспектор); normal — одна
-    // колонка, инспектор выезжает панелью; compact — то же, плотнее.
-    readonly property string layoutMode: uiVm.layoutModeFor(availableWidth)
-    readonly property bool wide: layoutMode === "wide"
-    readonly property bool compact: layoutMode === "compact"
-    readonly property bool showCompletionStats: typeof prefsVm === "undefined" || prefsVm.showCompletionStats
+    property var session
+    readonly property bool wide: uiVm.layoutModeFor(width) === "wide"
+    readonly property bool compact: uiVm.layoutModeFor(width) === "compact"
+    readonly property bool showCompletionStats: prefsVm.showCompletionStats
+    readonly property var selectedIds: todayVm.selectedUids
     property var focusReturnItem: null
-    property real bodyWidth: wide ? Math.min(availableWidth - 48, 1140)
-                                  : Math.min(availableWidth - (compact ? 32 : 48), 780)
+    readonly property bool inspecting: todayVm.selectedCount === 1 && !!selTask
+    readonly property var rows: {
+        var result = []
+        for (var section of todayVm.agenda) {
+            result.push({header: true, group: section.key, count: section.count,
+                         folded: section.collapsed})
+            for (var task of section.rows)
+                result.push({group: section.key, task: task})
+        }
+        return result
+    }
 
+    function revealTimer() {
+        page.clearSelection()
+        if (page.wide) summaryScroll.contentItem.contentY = 0
+        else timerPopup.open()
+    }
+    onWideChanged: {
+        if (wide && inspectorDrawer.visible) inspectorDrawer.close()
+        if (wide && timerPopup.visible) timerPopup.close()
+    }
+    onInspectingChanged: if (!inspecting && inspectorDrawer.visible) inspectorDrawer.close()
     // ---- выбор задачи живёт в ViewModel (todayVm.selectedUid/selectedTask) ----
     readonly property var selTask: todayVm.selectedTask
     readonly property bool dialogsOpen: editorDialog.visible
@@ -29,7 +43,8 @@ ScrollView {
                                         || dailyDialog.visible
                                         || snoozeMenu.visible
                                         || newTaskMenu.visible
-                                        || inspectorDrawer.visible
+                                        || inspectorDrawer.visible || quickAddItem.popupOpen
+                                        || sortMenu.visible || timerPopup.visible
 
     function restoreFocus() {
         var item = focusReturnItem
@@ -37,7 +52,7 @@ ScrollView {
         if (item && item.visible && item.enabled)
             item.forceActiveFocus()
         else
-            quickAddItem.focusInput()
+            taskList.forceActiveFocus()
     }
 
     function selectTask(uid, ctrl, shift) {
@@ -48,17 +63,12 @@ ScrollView {
             inspectorDrawer.close()
     }
 
-    // Ближайшая невыполненная задача на сегодня (для карточки «Дальше»).
-    property var nextTask: {
-        var list = todayVm.todayTasks
-        for (var i = 0; i < list.length; i++)
-            if (!list[i].completed) return list[i]
-        return null
-    }
-
     // ---- функции для клавиатурных сокращений (вызываются из Main.qml) ----
-    function focusQuickAdd() { quickAddItem.focusInput() }
-    function newTask() { editorDialog.openForCreate("") }
+    function focusQuickAdd() {
+        taskList.positionViewAtBeginning()
+        quickAddItem.focusInput()
+    }
+    function newTask() { editorDialog.openForCreate(todayVm.todayIso) }
     function newScheduledTask() { editorDialog.openForCreateScheduled() }
     // Ctrl+Alt+N: новая задача из шаблона (редактор + выбор шаблона).
     function newTaskFromTemplate() {
@@ -88,355 +98,234 @@ ScrollView {
         todayVm.clearSelection()
     }
 
-    // Ежедневный чек-лист — переиспользуется в основной колонке (узкое окно)
-    // и в правой сводке (широкое окно).
-    component DailySection: ColumnLayout {
-        spacing: Theme.spacingSm
-        SectionHeader {
-            title: "Ежедневные"
-            count: todayVm.dailyTotalCount
-            Layout.fillWidth: true
-            IconButton {
-                iconName: "settings"
-                tip: "Управлять ежедневными задачами"
-                onClicked: dailyDialog.openList()
-            }
-        }
-        Flow {
-            spacing: Theme.spacingSm
-            Layout.fillWidth: true
-            visible: todayVm.dailyTasks.length > 0
-            Repeater {
-                model: todayVm.dailyTasks
-                delegate: Rectangle {
-                    required property var modelData
-                    radius: Theme.radiusPill
-                    implicitHeight: 32
-                    implicitWidth: dailyRow.implicitWidth + 26
-                    color: modelData.done ? Theme.successSoft : Theme.surface
-                    border.color: modelData.done ? Theme.successSoftBorder : Theme.border
-                    border.width: 1
-                    Behavior on color { ColorAnimation { duration: 120 } }
+    ColumnLayout {
+        id: body
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.topMargin: page.compact ? 16 : 24
+        anchors.bottomMargin: 8
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(page.width - (page.compact ? 32 : 48), page.wide ? 1240 : 860)
+        spacing: page.compact ? 14 : 20
 
-                    Row {
-                        id: dailyRow
-                        anchors.centerIn: parent
-                        spacing: 6
-                        AppIcon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: modelData.done ? "check" : "circle"
-                            size: 14
-                            color: modelData.done ? Theme.success : Theme.textMuted
-                        }
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: (modelData.timeLabel && modelData.timeLabel.length > 0
-                                   ? modelData.timeLabel + " · " : "") + modelData.title
-                            font.pixelSize: 13
-                            font.family: Theme.fontFamily
-                            font.strikeout: modelData.done
-                            color: modelData.done ? Theme.success : Theme.textSecondary
-                        }
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: todayVm.toggleDaily(modelData.uid)
-                    }
-                }
-            }
-        }
-        RowLayout {
-            visible: todayVm.dailyTasks.length === 0
+        PageHeader {
             Layout.fillWidth: true
-            spacing: Theme.spacingSm
-            Label {
-                text: "На сегодня ежедневных нет"
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.textMuted
+            title: "Сегодня"
+            subtitle: todayVm.headerDateText.charAt(0).toUpperCase() + todayVm.headerDateText.slice(1)
+                      + (!page.wide && page.showCompletionStats && todayVm.dayProgress.total
+                         ? "\nПрогресс дня · " + todayVm.dayProgress.done + " из " + todayVm.dayProgress.total
+                           + " · " + todayVm.dayProgress.percent + "%" : "")
+            IconButton {
+                visible: !page.wide
+                iconName: "timer"
+                tip: "Таймер фокуса"
+                onClicked: page.revealTimer()
             }
             AppButton {
-                text: "Настроить"
-                variant: "ghost"
+                id: newTaskButton
+                objectName: "todayNewTask"
+                text: "Новая задача"
                 iconName: "plus"
-                onClicked: dailyDialog.openList()
+                variant: "primary"
+                onClicked: {
+                    page.focusReturnItem = newTaskButton
+                    page.newTask()
+                }
+                ToolTip.visible: hovered
+                ToolTip.delay: 500
+                ToolTip.text: "Задача на сегодня (Ctrl+N)"
             }
-            Item { Layout.fillWidth: true }
+            AppButton {
+                iconName: "chevron-down"
+                Accessible.name: "Другие способы создания задачи"
+                ToolTip.visible: hovered
+                ToolTip.text: Accessible.name
+                onClicked: newTaskMenu.open()
+                AppMenu {
+                    id: newTaskMenu
+                    objectName: "todayNewTaskMenu"
+                    width: 244
+                    y: parent.height
+                    x: parent.width - width
+                    MenuItem { text: "Со временем"; onTriggered: page.newScheduledTask() }
+                    MenuItem { text: "Без даты"; onTriggered: editorDialog.openForCreate("", true) }
+                    MenuItem { text: "Регулярная задача…"; onTriggered: dailyDialog.openCreate() }
+                    MenuItem { text: "Из шаблона…"; onTriggered: page.newTaskFromTemplate() }
+                }
+            }
         }
-    }
-
-    Item {
-        id: contentRoot
-        implicitWidth: page.availableWidth
-        implicitHeight: body.implicitHeight + 48
-
         RowLayout {
-            id: body
-            anchors.top: parent.top
-            anchors.topMargin: page.compact ? 16 : 24
-            x: Math.max(page.compact ? 16 : 24, (contentRoot.width - width) / 2)
-            width: page.bodyWidth
-            spacing: Theme.spacingXl
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+            spacing: 18
 
-            // ================= ОСНОВНАЯ КОЛОНКА =================
-            ColumnLayout {
-                id: mainCol
+            ListView {
+                id: taskList
+                objectName: "todayList"
                 Layout.fillWidth: true
-                Layout.alignment: Qt.AlignTop
-                spacing: page.compact ? Theme.spacingMd : Theme.spacingLg
-
-                PageHeader {
-                    title: "Сегодня"
-                    subtitle: todayVm.headerDateText
-                    Layout.fillWidth: true
-
-                    AppButton {
-                        id: newTaskButton
-                        text: page.compact ? "" : "Новая задача"
-                        variant: "primary"
-                        iconName: "plus"
-                        onClicked: {
-                            page.focusReturnItem = newTaskButton
-                            newTaskMenu.open()
-                        }
-                        ToolTip.visible: page.compact && hovered
-                        ToolTip.text: "Новая задача (Ctrl+N)"
-
-                        Menu {
-                            id: newTaskMenu
-                            objectName: "todayNewTaskMenu"
-                            y: parent.height
-                            MenuItem {
-                                text: "Обычная задача"
-                                onTriggered: page.newTask()
-                            }
-                            MenuItem {
-                                text: "Запланированная задача"
-                                onTriggered: page.newScheduledTask()
-                            }
-                            MenuSeparator {}
-                            MenuItem {
-                                text: "Из шаблона…"
-                                onTriggered: page.newTaskFromTemplate()
+                Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                clip: true
+                spacing: 8
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                keyNavigationEnabled: false
+                model: page.rows
+                readonly property real rowWidth: width - 8
+                header: Item { width: taskList.rowWidth; height: controls.implicitHeight + 4 }
+                footer: ColumnLayout {
+                    width: taskList.rowWidth
+                    spacing: 16
+                    Item { implicitHeight: 2 }
+                    Panel {
+                        visible: page.rows.length === 0 && (!todayVm.dailyTotalCount || todayVm.agendaFilter !== "all")
+                        Layout.fillWidth: true
+                        implicitHeight: empty.implicitHeight + 56
+                        EmptyState {
+                            id: empty
+                            anchors.centerIn: parent
+                            width: parent.width - 48
+                            iconName: filtered ? "search" : "today"
+                            readonly property bool filtered: todayVm.agendaFilter !== "all"
+                            text: filtered ? "Нет задач с таким фильтром" : "На сегодня планов пока нет"
+                            hint: filtered ? "Попробуйте показать все задачи."
+                                           : "Введите задачу выше. Добавьте «сегодня» или время, чтобы она появилась в плане дня."
+                            actionText: filtered ? "Показать все" : "Запланировать задачу"
+                            actionIcon: filtered ? "refresh" : "calendar"
+                            onActionClicked: {
+                                if (filtered) todayVm.setAgendaFilter("all")
+                                else page.newScheduledTask()
                             }
                         }
                     }
-                }
-
-                // ---- KPI-плитки ----
-                Flow {
-                    spacing: Theme.spacingMd
-                    Layout.fillWidth: true
-
-                    StatTile {
-                        value: todayVm.todayCount
-                        caption: "на сегодня"
-                        iconName: "today"
-                        accentColor: Theme.accent
-                        tintColor: Theme.accentSoft
+                    DailyChecklist {
+                        visible: !page.wide
+                        Layout.fillWidth: true
+                        onManageRequested: dailyDialog.openList()
+                        onAddRequested: dailyDialog.openCreate()
                     }
-                    StatTile {
-                        visible: page.showCompletionStats
-                        value: todayVm.completedTodayCount
-                        caption: "выполнено"
-                        iconName: "check"
-                        accentColor: Theme.success
-                        tintColor: Theme.successSoft
+                    Item { implicitHeight: 18 }
+                }
+                delegate: Loader {
+                    id: entry
+                    required property var modelData
+                    width: taskList.rowWidth
+                    sourceComponent: modelData.header ? groupLabel : taskRow
+                    Component {
+                        id: groupLabel
+                        AbstractButton {
+                            id: group
+                            readonly property var dataRow: entry.modelData
+                            readonly property bool late: dataRow.group === "overdue"
+                            objectName: "section_" + dataRow.group
+                            hoverEnabled: true
+                            implicitHeight: 34
+                            text: ({today: "План на сегодня", undated: "Без даты",
+                                    overdue: "Просрочено", tomorrow: "Завтра"})[dataRow.group]
+                            Accessible.name: (dataRow.folded ? "Развернуть " : "Свернуть ") + text
+                            onClicked: todayVm.toggleSection(dataRow.group)
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            background: Rectangle {
+                                radius: Theme.radiusSmall
+                                color: group.hovered ? Theme.surfacePressed : "transparent"
+                                border.color: group.visualFocus ? Theme.accent : "transparent"
+                            }
+                            contentItem: RowLayout {
+                                spacing: Theme.spacingSm
+                                Label {
+                                    text: group.text
+                                    font.pixelSize: 16
+                                    font.weight: Font.DemiBold
+                                    color: group.late ? Theme.danger : Theme.textPrimary
+                                }
+                                Badge {
+                                    text: String(group.dataRow.count)
+                                    bg: group.late ? Theme.dangerSoft : Theme.surfacePressed
+                                    fg: group.late ? Theme.danger : Theme.textSecondary
+                                }
+                                AppIcon {
+                                    name: group.dataRow.folded ? "chevron-right" : "chevron-down"
+                                    color: Theme.textMuted
+                                    size: 15
+                                }
+                                Item { Layout.fillWidth: true }
+                                Label {
+                                    visible: !page.wide && page.showCompletionStats && group.dataRow.group === "today"
+                                    text: todayVm.completedTodayCount + " из " + todayVm.todayCount + " выполнено"
+                                    font.pixelSize: 13
+                                    color: Theme.textMuted
+                                }
+                            }
+                        }
                     }
-                    StatTile {
-                        value: todayVm.undatedCount
-                        caption: "без даты"
-                        iconName: "inbox"
-                        accentColor: Theme.textSecondary
-                        tintColor: Theme.surfacePressed
-                    }
-                    StatTile {
-                        visible: todayVm.hasSyncQueue
-                        value: todayVm.pendingSyncCount
-                        caption: "ждёт синка"
-                        iconName: "refresh"
-                        accentColor: Theme.warningText
-                        tintColor: Theme.warningSoft
-                    }
-                }
-
-                // ---- Быстрое добавление ----
-                SectionHeader { title: "Быстрое добавление"; Layout.fillWidth: true }
-                QuickAdd {
-                    id: quickAddItem
-                    objectName: "quickAdd"
-                    compact: page.compact
-                    Layout.fillWidth: true
-                }
-
-                BulkActionToolbar {
-                    objectName: "todayBulkToolbar"
-                    visible: todayVm.selectedCount > 1
-                    vm: todayVm
-                    compact: page.compact
-                    Layout.fillWidth: true
-                    onDeleteRequested: confirmBulkDeleteDialog.openFor("bulk")
-                }
-
-                // ---- Задачи на сегодня ----
-                SectionHeader {
-                    title: "Задачи на сегодня"
-                    count: todayVm.todayTasks.length
-                    Layout.fillWidth: true
-                }
-                ColumnLayout {
-                    spacing: Theme.spacingSm
-                    Layout.fillWidth: true
-
-                    Repeater {
-                        model: todayVm.todayTasks
-                        delegate: TaskCard {
-                            id: todayCard
-                            required property var modelData
-                            Layout.fillWidth: true
-                            uid: modelData.uid
-                            title: modelData.title
-                            notes: modelData.notes
-                            timeLabel: modelData.timeLabel
-                            isAllDay: modelData.isAllDay
-                            priority: modelData.priority
-                            completed: modelData.completed
-                            hasPendingSync: modelData.hasPendingSync
-                            isLinked: modelData.isLinked
-                            isScheduled: modelData.isScheduled
-                            isRecurring: modelData.isRecurring
-                            isSeriesOccurrence: !!modelData.isSeriesOccurrence
-                            isSeriesException: !!modelData.isSeriesException
-                            tags: modelData.tags || []
-                            tagOverflow: modelData.tagOverflow || 0
+                    Component {
+                        id: taskRow
+                        TaskCard {
+                            id: card
+                            readonly property var row: entry.modelData.task
+                            objectName: "todayCard_" + uid
+                            uid: row.uid
+                            title: row.title
+                            notes: row.notes
+                            timeLabel: row.timeLabel
+                            isAllDay: row.isAllDay
+                            priority: row.priority
+                            completed: row.completed
+                            hasPendingSync: row.hasPendingSync && settingsVm.googleConnected
+                            isLinked: row.isLinked
+                            isScheduled: row.isScheduled
+                            isRecurring: row.isRecurring
+                            isSeriesOccurrence: row.isSeriesOccurrence
+                            isSeriesException: row.isSeriesException
+                            tags: row.tags
+                            tagOverflow: row.tagOverflow
                             actionsEnabled: !todayVm.busy
-                            selected: todayVm.isTaskSelected(modelData.uid)
+                            selected: page.selectedIds.indexOf(uid) >= 0
+                            multiSelection: page.selectedIds.length > 1
+                            overdue: entry.modelData.group === "overdue"
+                            offerToday: overdue || !isScheduled
+                            allowFocus: !page.session.started
                             onSelectionRequested: (uid, ctrl, shift) => page.selectTask(uid, ctrl, shift)
                             onToggled: uid => todayVm.toggleCompleted(uid)
                             onDuplicateRequested: uid => todayVm.duplicateTask(uid)
-                            onTagClicked: name => {
-                                searchVm.toggleTagFilter(name)
-                                searchVm.openSearch()
+                            onPlanTodayRequested: uid => todayVm.applyTaskPreset(uid, "today")
+                            onFocusRequested: title => {
+                                page.session.start(title)
+                                page.revealTimer()
+                            }
+                            onTagClicked: name => searchVm.openForTag(name)
+                            onTagsRequested: uid => {
+                                page.focusReturnItem = card
+                                editorDialog.openForTags(uid)
                             }
                             onEditRequested: uid => {
-                                page.focusReturnItem = todayCard
+                                page.focusReturnItem = card
                                 editorDialog.openForEdit(uid)
                             }
+                            onBulkDeleteRequested: confirmBulkDeleteDialog.openFor("bulk")
                             onDeleteRequested: uid => {
-                                page.focusReturnItem = todayCard
+                                page.focusReturnItem = card
                                 confirmDeleteDialog.openFor(uid)
                             }
-                            onSnoozeRequested: uid => {
-                                page.focusReturnItem = todayCard
-                                snoozeMenu.openFor(uid)
-                            }
+                            onSnoozeRequested: (uid, anchor) => snoozeMenu.openFor(uid, anchor)
                         }
                     }
-                    EmptyState {
-                        visible: todayVm.todayTasks.length === 0
-                        iconName: "sun"
-                        text: "На сегодня задач нет"
-                        hint: "Начните день с одной задачи — впишите её выше или создайте кнопкой ниже"
-                        actionText: "Создать первую задачу"
-                        Layout.fillWidth: true
-                        Layout.topMargin: Theme.spacingSm
-                        onActionClicked: editorDialog.openForCreate("")
-                    }
                 }
-
-                // ---- Без даты ----
-                SectionHeader {
-                    title: "Без даты"
-                    count: todayVm.undatedTasks.length
-                    Layout.fillWidth: true
-                }
-                ColumnLayout {
-                    spacing: Theme.spacingSm
-                    Layout.fillWidth: true
-
-                    Repeater {
-                        model: todayVm.undatedTasks
-                        delegate: TaskCard {
-                            id: undatedCard
-                            required property var modelData
-                            Layout.fillWidth: true
-                            uid: modelData.uid
-                            title: modelData.title
-                            notes: modelData.notes
-                            timeLabel: modelData.timeLabel
-                            isAllDay: modelData.isAllDay
-                            priority: modelData.priority
-                            completed: modelData.completed
-                            hasPendingSync: modelData.hasPendingSync
-                            isLinked: modelData.isLinked
-                            isScheduled: modelData.isScheduled
-                            isRecurring: modelData.isRecurring
-                            isSeriesOccurrence: !!modelData.isSeriesOccurrence
-                            isSeriesException: !!modelData.isSeriesException
-                            tags: modelData.tags || []
-                            tagOverflow: modelData.tagOverflow || 0
-                            actionsEnabled: !todayVm.busy
-                            selected: todayVm.isTaskSelected(modelData.uid)
-                            onSelectionRequested: (uid, ctrl, shift) => page.selectTask(uid, ctrl, shift)
-                            onToggled: uid => todayVm.toggleCompleted(uid)
-                            onDuplicateRequested: uid => todayVm.duplicateTask(uid)
-                            onTagClicked: name => {
-                                searchVm.toggleTagFilter(name)
-                                searchVm.openSearch()
-                            }
-                            onEditRequested: uid => {
-                                page.focusReturnItem = undatedCard
-                                editorDialog.openForEdit(uid)
-                            }
-                            onDeleteRequested: uid => {
-                                page.focusReturnItem = undatedCard
-                                confirmDeleteDialog.openFor(uid)
-                            }
-                            onSnoozeRequested: uid => {
-                                page.focusReturnItem = undatedCard
-                                snoozeMenu.openFor(uid)
-                            }
-                        }
-                    }
-                    EmptyState {
-                        visible: todayVm.undatedTasks.length === 0
-                        iconName: "inbox"
-                        text: "Задач без даты нет"
-                        hint: "Идеи без времени можно копить здесь — добавьте одну через «Детали» без даты"
-                        Layout.fillWidth: true
-                        Layout.topMargin: Theme.spacingSm
-                    }
-                }
-
-                // ---- Ежедневные (в основной колонке только на узком окне) ----
-                DailySection {
-                    visible: !page.wide
-                    Layout.fillWidth: true
-                    Layout.topMargin: Theme.spacingSm
-                }
-
-                Item { implicitHeight: Theme.spacingSm }
             }
 
-            // ================= ПРАВАЯ СВОДКА / ИНСПЕКТОР (wide) =================
-            ColumnLayout {
-                id: rail
+            Item {
                 visible: page.wide
-                Layout.preferredWidth: 320
-                Layout.maximumWidth: 320
-                Layout.alignment: Qt.AlignTop
-                spacing: Theme.spacingLg
-
-                // ---- инспектор выбранной задачи ----
+                Layout.preferredWidth: 300
+                Layout.fillHeight: true
                 TaskInspector {
-                    visible: todayVm.selectedCount === 1
-                             && page.selTask !== null && page.selTask !== undefined
+                    anchors.fill: parent
+                    visible: page.inspecting
                     task: page.selTask
                     busy: todayVm.busy
+                    onTagsRequested: uid => editorDialog.openForTags(uid)
+                    onTrackOverdueRequested: (uid, value) => todayVm.setTrackOverdue(uid, value)
                     snoozeActions: page.selTask ? todayVm.snoozeActionsFor(page.selTask.uid) : []
                     taskPresets: page.selTask ? todayVm.taskPresetsFor(page.selTask.uid) : []
-                    Layout.fillWidth: true
                     onEditRequested: uid => editorDialog.openForEdit(uid)
                     onToggleRequested: uid => todayVm.toggleCompleted(uid)
                     onDeleteRequested: uid => confirmDeleteDialog.openFor(uid)
@@ -449,153 +338,97 @@ ScrollView {
                     onPickRequested: uid => editorDialog.openForEdit(uid)
                     onCloseRequested: page.clearSelection()
                 }
-
-                // ---- сводка дня (когда ничего не выбрано) ----
-                ColumnLayout {
-                    id: summary
-                    visible: todayVm.selectedCount === 0 && !page.selTask
-                    Layout.fillWidth: true
-                    spacing: Theme.spacingLg
-
-                    // прогресс дня
-                    Panel {
-                        visible: page.showCompletionStats
-                        Layout.fillWidth: true
-                        implicitHeight: progressCol.implicitHeight + 2 * Theme.spacingLg
-
-                        ColumnLayout {
-                            id: progressCol
-                            anchors.fill: parent
-                            anchors.margins: Theme.spacingLg
-                            spacing: Theme.spacingMd
-
-                            Label {
-                                text: "Прогресс дня"
-                                font.pixelSize: Theme.fontSubtitle
-                                font.family: Theme.fontFamily
-                                font.weight: Font.DemiBold
-                                color: Theme.textPrimary
-                            }
-
-                            Item {
-                                Layout.alignment: Qt.AlignHCenter
-                                implicitWidth: 132
-                                implicitHeight: 132
-
-                                ProgressRing {
-                                    anchors.fill: parent
-                                    value: todayVm.completedTodayCount
-                                    total: todayVm.todayCount
-                                    barColor: Theme.success
-                                }
-                                ColumnLayout {
-                                    anchors.centerIn: parent
-                                    spacing: 0
-                                    Label {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        text: todayVm.completedTodayCount + " / " + todayVm.todayCount
-                                        font.pixelSize: Theme.fontTitle
-                                        font.family: Theme.fontFamily
-                                        font.weight: Font.DemiBold
-                                        color: Theme.textPrimary
-                                    }
-                                    Label {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        text: "выполнено"
-                                        font.pixelSize: Theme.fontCaption
-                                        font.family: Theme.fontFamily
-                                        color: Theme.textMuted
-                                    }
-                                }
-                            }
+                ScrollView {
+                    id: summaryScroll
+                    anchors.fill: parent
+                    visible: !page.inspecting
+                    contentWidth: availableWidth
+                    clip: true
+                    ColumnLayout {
+                        width: summaryScroll.availableWidth - 6
+                        spacing: 16
+                        DaySummary {
+                            Layout.fillWidth: true
+                            showStats: page.showCompletionStats
+                            onRegularRequested: uid => { dailyDialog.openList(); dailyDialog.startEdit(uid) }
+                            onEditRequested: uid => editorDialog.openForEdit(uid)
                         }
-                    }
-
-                    // следующая задача
-                    Panel {
-                        Layout.fillWidth: true
-                        implicitHeight: nextCol.implicitHeight + 2 * Theme.spacingLg
-
-                        ColumnLayout {
-                            id: nextCol
-                            anchors.fill: parent
-                            anchors.margins: Theme.spacingLg
-                            spacing: Theme.spacingSm
-
-                            RowLayout {
-                                spacing: Theme.spacingSm
-                                Layout.fillWidth: true
-                                AppIcon { name: "sparkle"; size: 16; color: Theme.accent }
-                                Label {
-                                    text: "Дальше"
-                                    font.pixelSize: Theme.fontSubtitle
-                                    font.family: Theme.fontFamily
-                                    font.weight: Font.DemiBold
-                                    color: Theme.textPrimary
-                                }
-                            }
-
-                            Label {
-                                visible: page.nextTask !== null
-                                text: page.nextTask ? page.nextTask.title : ""
-                                font.pixelSize: Theme.fontBody
-                                font.family: Theme.fontFamily
-                                font.weight: Font.Medium
-                                color: Theme.textPrimary
-                                wrapMode: Text.WordWrap
-                                maximumLineCount: 2
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            RowLayout {
-                                visible: page.nextTask !== null
-                                spacing: Theme.spacingSm
-                                Badge {
-                                    text: page.nextTask ? page.nextTask.timeLabel : ""
-                                    fg: (page.nextTask && page.nextTask.isAllDay) ? Theme.success : Theme.accent
-                                    bg: (page.nextTask && page.nextTask.isAllDay) ? Theme.successSoft : Theme.accentSoft
-                                }
-                                Badge {
-                                    visible: page.nextTask && page.nextTask.priority > 0
-                                    text: page.nextTask ? Theme.priorityName(page.nextTask.priority) : ""
-                                    fg: page.nextTask ? Theme.priorityColor(page.nextTask.priority) : Theme.textSecondary
-                                    bg: page.nextTask ? Theme.priorityBgColor(page.nextTask.priority) : Theme.surfaceHover
-                                }
-                            }
-
-                            RowLayout {
-                                visible: page.nextTask === null
-                                spacing: Theme.spacingSm
-                                AppIcon { name: "check"; size: 16; color: Theme.success }
-                                Label {
-                                    text: todayVm.todayCount > 0
-                                          ? "Всё на сегодня выполнено" : "Задач на сегодня ещё нет"
-                                    font.pixelSize: Theme.fontBody
-                                    font.family: Theme.fontFamily
-                                    color: Theme.textMuted
-                                }
-                            }
-                        }
-                    }
-
-                    // ежедневные
-                    Panel {
-                        Layout.fillWidth: true
-                        implicitHeight: dailyWrap.implicitHeight + 2 * Theme.spacingLg
-
-                        DailySection {
-                            id: dailyWrap
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: Theme.spacingLg
+                        FocusPanel { Layout.fillWidth: true; session: page.session }
+                        DailyChecklist {
+                            Layout.fillWidth: true
+                            onManageRequested: dailyDialog.openList()
+                            onAddRequested: dailyDialog.openCreate()
                         }
                     }
                 }
-
-                Item { Layout.fillHeight: true }
             }
         }
+    }
+
+    ColumnLayout {
+        id: controls
+        parent: taskList.headerItem
+        width: taskList.rowWidth
+        spacing: Theme.spacingLg
+        QuickAdd {
+            id: quickAddItem
+            objectName: "quickAdd"
+            compact: page.compact
+            Layout.fillWidth: true
+            // ListView anchors delegates across a header resize. Keep the
+            // edited title and its submit button visible as details expand.
+            onImplicitHeightChanged: Qt.callLater(function() {
+                if (taskList.headerItem) taskList.positionViewAtBeginning()
+            })
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            SegmentedControl {
+                current: todayVm.agendaFilter
+                options: [
+                    {label: "Все", value: "all"},
+                    {label: "В работе", value: "active"},
+                    {label: "Важные", value: "important"},
+                    {label: "Готово", value: "done"}
+                ]
+                onSelected: value => todayVm.setAgendaFilter(value)
+            }
+            Item { Layout.fillWidth: true }
+            AppButton {
+                objectName: "agendaSort"
+                iconName: "sort"
+                text: todayVm.priorityFirst ? "По приоритету" : "По времени"
+                onClicked: sortMenu.open()
+                AppMenu {
+                    id: sortMenu
+                    y: parent.height
+                    x: parent.width - width
+                    width: 210
+                    MenuItem { text: "По времени"; onTriggered: todayVm.setPriorityFirst(false) }
+                    MenuItem { text: "По приоритету"; onTriggered: todayVm.setPriorityFirst(true) }
+                }
+            }
+        }
+        BulkActionToolbar {
+            objectName: "todayBulkToolbar"
+            onVisibleChanged: if (visible) Qt.callLater(taskList.positionViewAtBeginning)
+            visible: page.selectedIds.length > 1
+            vm: todayVm
+            compact: page.compact
+            Layout.fillWidth: true
+            onDeleteRequested: confirmBulkDeleteDialog.openFor("bulk")
+        }
+    }
+    Popup {
+        id: timerPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        focus: true
+        padding: 0
+        width: 322
+        background: Item {}
+        contentItem: FocusPanel { session: page.session }
     }
 
     // ---- инспектор-панель для normal/compact ----
@@ -606,7 +439,7 @@ ScrollView {
         height: page.height
         interactive: visible
 
-        onClosed: todayVm.clearSelection()
+        onClosed: if (!page.wide) todayVm.clearSelection()
 
         background: Rectangle {
             color: Theme.surface
@@ -624,6 +457,8 @@ ScrollView {
             taskPresets: page.selTask ? todayVm.taskPresetsFor(page.selTask.uid) : []
             elevationOpacity: 0
             borderWidth: 0
+            onTagsRequested: uid => { inspectorDrawer.close(); editorDialog.openForTags(uid) }
+            onTrackOverdueRequested: (uid, value) => todayVm.setTrackOverdue(uid, value)
             onEditRequested: uid => { inspectorDrawer.close(); editorDialog.openForEdit(uid) }
             onToggleRequested: uid => todayVm.toggleCompleted(uid)
             onDeleteRequested: uid => { inspectorDrawer.close(); confirmDeleteDialog.openFor(uid) }
@@ -671,8 +506,7 @@ ScrollView {
     ConfirmDialog {
         id: confirmDeleteDialog
         headerText: "Удалить задачу?"
-        message: "Задача будет помечена удалённой; если её событие уже есть "
-                 + "в календаре, удаление события встанет в очередь синка."
+        message: "Если задача связана с Google Calendar, событие также удалится при синхронизации."
         onConfirmed: uid => todayVm.deleteTask(uid)
         onClosed: page.restoreFocus()
     }

@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import List, Optional, Tuple
 
-from .commands import DATE_FORMAT, DEFAULT_DURATION_MINUTES, TIME_FORMAT
+from .commands import DATE_FORMAT, DEFAULT_DURATION_MINUTES, TIME_FORMAT, parse_time
 
 # ---- зафиксированные константы поведения ---------------------------------------
 
@@ -171,13 +171,6 @@ def _parse_date(text: str) -> Optional[date]:
         return None
 
 
-def _parse_time(text: str) -> Optional[time]:
-    try:
-        return datetime.strptime(text.strip(), TIME_FORMAT).time()
-    except ValueError:
-        return None
-
-
 # ---- пресеты формы редактора ------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -207,7 +200,7 @@ def _dated_result(state: EditorState, new_date: date) -> PresetResult:
     """Общий случай «пресет меняет только дату» (Сегодня/Завтра/Понедельник)."""
     mode = state.normalized_mode()
     if mode == MODE_TIMED:
-        current_time = _parse_time(state.time_text)
+        current_time = parse_time(state.time_text)
         time_text = (
             state.time_text.strip()
             if current_time is not None
@@ -240,7 +233,7 @@ def apply_editor_preset(
             EVENING_TIME.strftime(TIME_FORMAT),
         )
     if preset == PRESET_PLUS_HOUR:
-        current_time = _parse_time(state.time_text)
+        current_time = parse_time(state.time_text)
         if state.normalized_mode() != MODE_TIMED or current_time is None:
             return PresetResult(
                 False, state.mode, state.date_text, state.time_text,

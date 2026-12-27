@@ -24,6 +24,8 @@ Panel {
     property string seriesSummary: ""
 
     signal editRequested(string uid)
+    signal tagsRequested(string uid)
+    signal trackOverdueRequested(string uid, bool value)
     signal toggleRequested(string uid)
     signal deleteRequested(string uid)
     signal duplicateRequested(string uid)
@@ -111,13 +113,14 @@ Panel {
 
         // ---- название ----
         Label {
+            textFormat: Text.PlainText
             text: inspector.task ? inspector.task.title : ""
             font.pixelSize: Theme.fontTitle - 2
             font.family: Theme.fontFamily
             font.weight: Font.DemiBold
             font.strikeout: inspector._completed
             color: inspector._completed ? Theme.textMuted : Theme.textPrimary
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
 
@@ -155,28 +158,47 @@ Panel {
             Layout.fillWidth: true
         }
 
+        CheckBox {
+            objectName: "trackOverdue"
+            Layout.fillWidth: true
+            visible: !!(inspector.task && inspector.task.isLinked)
+            enabled: !inspector.busy
+            checked: !!(inspector.task && inspector.task.trackOverdue)
+            text: "Учитывать просрочку"
+            font.pixelSize: Theme.fontBody
+            ToolTip.visible: hovered
+            ToolTip.text: "Показывать в «Просрочено», если день закончился, а задача ещё открыта"
+            onClicked: inspector.trackOverdueRequested(inspector._uid, checked)
+        }
+
         Flow {
             Layout.fillWidth: true
             spacing: Theme.spacingXs
-            visible: !!(inspector.task && inspector.task.tags
-                        && inspector.task.tags.length > 0)
             Repeater {
                 model: inspector.task && inspector.task.tags ? inspector.task.tags : []
                 delegate: TagChip {
                     required property var modelData
                     name: String(modelData)
                     compact: true
+                    Accessible.description: "Изменить теги задачи"
+                    onClicked: inspector.tagsRequested(inspector._uid)
                 }
             }
             TagChip {
-                visible: !!(inspector.task && inspector.task.tagOverflow > 0)
-                name: "+" + (inspector.task ? inspector.task.tagOverflow : 0)
+                objectName: "inspectorEditTags"
+                name: inspector.task && inspector.task.tagOverflow > 0
+                    ? "+" + inspector.task.tagOverflow + " · Изменить" :
+                    inspector.task && inspector.task.tags.length ? "Изменить" : "+ Добавить тег"
+                selected: true
                 compact: true
+                Accessible.name: "Изменить теги задачи"
+                onClicked: inspector.tagsRequested(inspector._uid)
             }
         }
 
         // ---- заметки ----
         Label {
+            textFormat: Text.PlainText
             text: (inspector.task && inspector.task.notes.length > 0)
                   ? inspector.task.notes : "Без заметок"
             font.pixelSize: Theme.fontBody
@@ -184,7 +206,7 @@ Panel {
             color: (inspector.task && inspector.task.notes.length > 0)
                    ? Theme.textSecondary : Theme.textMuted
             font.italic: !(inspector.task && inspector.task.notes.length > 0)
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
 
@@ -319,10 +341,13 @@ Panel {
             Layout.fillWidth: true
             spacing: Theme.spacingXs + 2
 
-            readonly property int visibleChildrenCount: inspector.snoozeActions.length
+            readonly property var uniqueActions: inspector.snoozeActions.filter(
+                item => !inspector.taskPresets.some(preset => preset.id === item.id
+                    || (preset.id === "next_monday" && item.id === "next_week")))
+            readonly property int visibleChildrenCount: uniqueActions.length
 
             Repeater {
-                model: inspector.snoozeActions
+                model: snoozeFlow.uniqueActions
                 delegate: Rectangle {
                     id: snoozeChip
                     required property var modelData
@@ -407,7 +432,9 @@ Panel {
                 onClicked: inspector.editRequested(inspector._uid)
             }
             AppButton {
-                text: "Дублировать"
+                text: ""
+                ToolTip.visible: hovered
+                ToolTip.text: "Дублировать"
                 variant: "secondary"
                 iconName: "plus"
                 enabled: !inspector.busy
@@ -415,7 +442,10 @@ Panel {
                 onClicked: inspector.duplicateRequested(inspector._uid)
             }
             AppButton {
-                text: "Удалить"
+                text: ""
+                Accessible.name: "Удалить задачу"
+                ToolTip.visible: hovered
+                ToolTip.text: "Удалить"
                 variant: "ghost"
                 iconName: "trash"
                 enabled: !inspector.busy

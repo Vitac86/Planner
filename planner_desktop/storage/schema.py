@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # "end" — зарезервированное слово SQL, поэтому в кавычках.
 CREATE_TASKS_TABLE = """
@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     google_calendar_recurring_event_id TEXT,
     google_calendar_original_start TEXT,
     updated_at TEXT NOT NULL,
-    deleted_at TEXT
+    deleted_at TEXT,
+    track_overdue INTEGER NOT NULL DEFAULT 1
 )
 """
 
@@ -71,9 +72,7 @@ CREATE TABLE IF NOT EXISTS desktop_sync_state (
 )
 """
 
-# Ежедневные (повторяющиеся по дням недели) локальные задачи.
-# Полностью локальны: в Google Calendar не уходят, Calendar-операций
-# не порождают. weekdays_mask — 7 бит (Пн..Вс), см. domain/daily_task.py.
+# Правила чек-листа и его отметки остаются совместимы с прежней базой.
 CREATE_DAILY_TASKS_TABLE = """
 CREATE TABLE IF NOT EXISTS desktop_daily_tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -86,6 +85,42 @@ CREATE TABLE IF NOT EXISTS desktop_daily_tasks (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     deleted_at TEXT
+)
+"""
+
+# Opt-in only. Older profiles need no backfill. A deleted item keeps its
+# publication state until its own remote event has been reconciled.
+CREATE_DAILY_CALENDAR_TABLE = """
+CREATE TABLE IF NOT EXISTS desktop_daily_calendar (
+    daily_uid TEXT PRIMARY KEY REFERENCES desktop_daily_tasks(uid),
+    show_in_calendar INTEGER NOT NULL DEFAULT 0,
+    google_sync INTEGER NOT NULL DEFAULT 0,
+    duration_minutes INTEGER NOT NULL DEFAULT 30 CHECK(duration_minutes BETWEEN 5 AND 1440),
+    start_date TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    synced_revision INTEGER NOT NULL DEFAULT 0,
+    remote_id TEXT,
+    remote_etag TEXT,
+    remote_token TEXT,
+    pending_write TEXT,
+    error TEXT NOT NULL DEFAULT ''
+)
+"""
+
+# An instance belongs to one publication, not to future re-publications of
+# the same checklist. Its date is always the original day in the master zone.
+CREATE_DAILY_EXCEPTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS desktop_daily_calendar_exceptions (
+    original_day TEXT NOT NULL,
+    daily_uid TEXT NOT NULL REFERENCES desktop_daily_tasks(uid),
+    remote_id TEXT NOT NULL,
+    cancelled INTEGER NOT NULL CHECK(cancelled IN (0, 1)),
+    title TEXT,
+    preferred_time TEXT,
+    duration_minutes INTEGER CHECK(duration_minutes BETWEEN 5 AND 1440),
+    updated_at TEXT,
+    PRIMARY KEY (original_day, daily_uid, remote_id)
 )
 """
 
@@ -724,6 +759,14 @@ def _migrate_completed_at(connection: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_overdue_tracking(connection: sqlite3.Connection) -> None:
+    """v12 → v13. Existing links have no reliable origin, so retain their behavior."""
+    if "track_overdue" not in _column_names(connection, "tasks"):
+        connection.execute(
+            "ALTER TABLE tasks ADD COLUMN track_overdue INTEGER NOT NULL DEFAULT 1"
+        )
+
+
 def _migrate_series_columns(connection: sqlite3.Connection) -> None:
     """Аддитивные колонки привязки задач к локальной серии (v5 -> v6).
 
@@ -884,6 +927,10 @@ def create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(CREATE_PENDING_OPS_DUE_INDEX)
     connection.execute(CREATE_SYNC_STATE_TABLE)
     connection.execute(CREATE_DAILY_TASKS_TABLE)
+    connection.execute(CREATE_DAILY_CALENDAR_TABLE)
+    connection.execute(CREATE_DAILY_EXCEPTIONS_TABLE)
+    connection.execute("CREATE TABLE IF NOT EXISTS desktop_daily_calendar_retired "
+                       "(remote_id TEXT PRIMARY KEY)")
     connection.execute(CREATE_DAILY_COMPLETIONS_TABLE)
     connection.execute(CREATE_TAGS_TABLE)
     connection.execute(CREATE_TAGS_NORMALIZED_INDEX)
@@ -900,6 +947,7 @@ def create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(CREATE_TEMPLATE_TAGS_INDEX)
     _migrate_completed_at(connection)
     _migrate_series_columns(connection)
+    _migrate_overdue_tracking(connection)
     connection.execute(CREATE_TASK_OCCURRENCE_INDEX)
     connection.execute(CREATE_TASK_SERIES_INDEX)
     connection.execute(CREATE_EXTERNAL_CALENDAR_SERIES_TABLE)

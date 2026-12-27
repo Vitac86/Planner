@@ -8,6 +8,8 @@ ColumnLayout {
     id: panel
     property var vm
     property var settingsModel
+    readonly property bool dailyEditorOpen: !!dailyEditor.item && dailyEditor.item.visible
+    signal seriesRequested()
     visible: !!vm && vm.hasErrors
     spacing: Theme.spacingMd
 
@@ -61,11 +63,18 @@ ColumnLayout {
         Layout.fillWidth: true
     }
 
+    Loader {
+        id: dailyEditor
+        active: false
+        sourceComponent: DailyTasksDialog { objectName: "syncDailyEditor" }
+    }
+
     Repeater {
         model: panel.vm ? panel.vm.rows : []
         delegate: Rectangle {
             id: errorCard
             required property var modelData
+            property string choice: ""
             Layout.fillWidth: true
             implicitHeight: cardContent.implicitHeight + 2 * Theme.spacingMd
             radius: Theme.radiusSmall
@@ -107,6 +116,7 @@ ColumnLayout {
                 }
                 Label {
                     text: errorCard.modelData.reason + " " + errorCard.modelData.hint
+                    textFormat: Text.PlainText
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
                     color: Theme.textSecondary
@@ -114,21 +124,70 @@ ColumnLayout {
                     Layout.fillWidth: true
                 }
 
+                Label {
+                    text: errorCard.modelData.conflictText || ""
+                    visible: text.length > 0
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontBody
+                    font.family: Theme.fontFamily
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                }
+                Flow {
+                    visible: !!errorCard.modelData.conflictText
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingSm
+                    enabled: !!panel.vm && !panel.vm.busy
+                    AppButton {
+                        objectName: "resolveLocal_" + errorCard.modelData.operationId
+                        text: "Оставить Planner"
+                        variant: errorCard.choice === "local" ? "primary" : "secondary"
+                        onClicked: errorCard.choice = "local"
+                    }
+                    AppButton {
+                        objectName: "resolveGoogle_" + errorCard.modelData.operationId
+                        text: "Принять Google"
+                        variant: errorCard.choice === "google" ? "primary" : "secondary"
+                        onClicked: errorCard.choice = "google"
+                    }
+                    AppButton {
+                        objectName: "resolveSubmit_" + errorCard.modelData.operationId
+                        text: "Применить выбор"
+                        enabled: errorCard.choice.length > 0
+                        onClicked: panel.vm.resolveConflict(errorCard.modelData.operationId,
+                                                            errorCard.choice)
+                    }
+                }
+
                 Flow {
                     Layout.fillWidth: true
                     spacing: Theme.spacingSm
 
                     AppButton {
-                        text: "Открыть задачу"
+                        objectName: "syncOpen_" + errorCard.modelData.operationId
+                        text: errorCard.modelData.dailyUid ? "Открыть регулярное дело" : "Открыть задачу"
                         visible: errorCard.modelData.canOpen
-                        onClicked: panel.vm.openTask(errorCard.modelData.taskUid)
+                        onClicked: {
+                            if (errorCard.modelData.dailyUid) {
+                                dailyEditor.active = true
+                                dailyEditor.item.openList()
+                                dailyEditor.item.startEdit(errorCard.modelData.dailyUid)
+                            } else panel.vm.openTask(errorCard.modelData.taskUid)
+                        }
                     }
                     AppButton {
                         text: "Повторить отправку"
                         visible: errorCard.modelData.canRetry
                         enabled: !!panel.vm && !panel.vm.busy
                                  && !!panel.settingsModel && panel.settingsModel.manualSyncEnabled
-                        onClicked: panel.vm.retryOperation(errorCard.modelData.operationId)
+                        onClicked: {
+                            if (errorCard.modelData.dailyUid)
+                                panel.vm.retryPublication(errorCard.modelData.dailyUid,
+                                                          errorCard.modelData.revision)
+                            else panel.vm.retryOperation(errorCard.modelData.operationId)
+                        }
                     }
                 }
             }
@@ -136,13 +195,17 @@ ColumnLayout {
     }
 
     Label {
-        text: "Ошибки повторяющихся серий и их экземпляров разбираются "
-              + "в соответствующих разделах настроек. Удаления в Google остаются в очереди, "
-              + "пока не завершатся безопасно."
+        visible: !!panel.vm && panel.vm.rows.some(row => !!row.dailyUid)
+        text: "Если опубликованное дело изменилось в Google, отключение публикации сохранит его там."
         font.pixelSize: Theme.fontCaption
         font.family: Theme.fontFamily
         color: Theme.textMuted
         wrapMode: Text.WordWrap
         Layout.fillWidth: true
+    }
+    AppButton {
+        text: "Проверить повторы"
+        iconName: "repeat"
+        onClicked: panel.seriesRequested()
     }
 }

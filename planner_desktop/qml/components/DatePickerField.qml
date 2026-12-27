@@ -53,6 +53,16 @@ Item {
         grid.month = d.getMonth()
     }
 
+    function _stepMonth(delta) {
+        var cursor = _cursorDate
+        var first = new Date(cursor.getFullYear(), cursor.getMonth() + delta, 1)
+        var lastDay = new Date(first.getFullYear(), first.getMonth() + 1, 0)
+        first.setDate(Math.min(cursor.getDate(), lastDay.getDate()))
+        _cursorDate = first
+        grid.year = first.getFullYear()
+        grid.month = first.getMonth()
+        grid.forceActiveFocus()
+    }
     function openPicker() {
         var parts = _parts()
         grid.year = parts.y
@@ -60,6 +70,10 @@ Item {
         _cursorDate = parts.d > 0
             ? new Date(parts.y, parts.m, parts.d)
             : new Date()
+        var top = field.mapToItem(null, 0, 0).y
+        var room = field.Window.window.height - top - field.height
+        popup.y = room < popup.height + 12 && top > popup.height + 12
+                  ? -popup.height - 4 : field.height + 4
         popup.open()
         Qt.callLater(function() { grid.forceActiveFocus() })
     }
@@ -72,7 +86,7 @@ Item {
 
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
-    Accessible.name: field.hasDate
+    Accessible.name: field.hasDate && uiVm
                      ? "Дата: " + uiVm.humanDate(field.dateText)
                      : field.placeholder
     Accessible.description: "Открыть календарь выбора даты"
@@ -103,7 +117,7 @@ Item {
                 color: field.hasDate ? Theme.accent : Theme.textMuted
             }
             Label {
-                text: field.hasDate ? uiVm.humanDate(field.dateText)
+                text: field.hasDate && uiVm ? uiVm.humanDate(field.dateText)
                                     : field.placeholder
                 font.pixelSize: Theme.fontBody
                 font.family: Theme.fontFamily
@@ -135,7 +149,7 @@ Item {
 
     Popup {
         id: popup
-        y: field.height + 4
+        margins: Theme.spacingSm
         width: 300
         padding: Theme.spacingMd
         modal: true
@@ -149,7 +163,7 @@ Item {
             color: Theme.surface
             border.color: Theme.border
             border.width: 1
-            layer.enabled: true
+            layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
             layer.effect: MultiEffect {
                 shadowEnabled: true
                 shadowColor: Theme.shadowColor
@@ -172,10 +186,7 @@ Item {
                 IconButton {
                     iconName: "chevron-left"
                     tip: "Предыдущий месяц"
-                    onClicked: {
-                        if (grid.month === 0) { grid.month = 11; grid.year-- }
-                        else grid.month--
-                    }
+                    onClicked: field._stepMonth(-1)
                 }
                 Label {
                     text: Theme.monthName(grid.month) + " " + grid.year
@@ -189,10 +200,7 @@ Item {
                 IconButton {
                     iconName: "chevron-right"
                     tip: "Следующий месяц"
-                    onClicked: {
-                        if (grid.month === 11) { grid.month = 0; grid.year++ }
-                        else grid.month++
-                    }
+                    onClicked: field._stepMonth(1)
                 }
             }
 
@@ -214,6 +222,7 @@ Item {
             // ---- месячная сетка ----
             B.MonthGrid {
                 id: grid
+                Layout.preferredHeight: 6 * 34
                 locale: Qt.locale("ru_RU")
                 Layout.fillWidth: true
                 spacing: 0
@@ -223,7 +232,10 @@ Item {
                 Accessible.focusable: true
 
                 Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Left) {
+                    if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                        field._stepMonth(event.key === Qt.Key_PageUp ? -1 : 1)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Left) {
                         field._moveCursor(-1)
                         event.accepted = true
                     } else if (event.key === Qt.Key_Right) {

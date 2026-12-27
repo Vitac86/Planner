@@ -29,7 +29,7 @@ def test_schema_v12_is_additive_idempotent_and_backfills_links(tmp_path):
     con.commit()
     create_schema(con)
     create_schema(con)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 12
+    assert con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 13
     assert "raw_snapshot_json" in _columns(con, "external_calendar_series")
     assert {
         "link_origin",

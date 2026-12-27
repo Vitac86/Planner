@@ -22,6 +22,8 @@ ColumnLayout {
     property int interval: 1
     property var weekdays: []      // [0..6], 0 = понедельник
     property int monthDay: 0       // 0 = «как у даты начала»
+    property int yearlyMonth: 0
+    property int yearlyDay: 0
     property string endMode: "never"
     property string untilDateText: ""
     property int occurrenceCount: 10
@@ -43,8 +45,8 @@ ColumnLayout {
             interval: Math.max(1, editor.interval),
             weekdays: editor.weekdays,
             monthDay: editor.monthDay,
-            yearlyMonth: 0,
-            yearlyDay: 0,
+            yearlyMonth: editor.yearlyMonth,
+            yearlyDay: editor.yearlyDay,
             endMode: editor.endMode,
             untilDate: editor.endMode === "until" ? editor.untilDateText : "",
             occurrenceCount: editor.endMode === "count" ? editor.occurrenceCount : 0
@@ -57,6 +59,9 @@ ColumnLayout {
         editor.interval = Math.max(1, rule.interval || 1)
         editor.weekdays = (rule.weekdays || []).slice()
         editor.monthDay = rule.monthDay || 0
+        // Existing annual rules can differ from the date of a moved instance.
+        editor.yearlyMonth = rule.yearlyMonth || 0
+        editor.yearlyDay = rule.yearlyDay || 0
         editor.endMode = rule.endMode || "never"
         editor.untilDateText = rule.untilDate || ""
         editor.occurrenceCount = rule.occurrenceCount || 10
@@ -82,6 +87,8 @@ ColumnLayout {
             editor.monthDay = 0    // «как у даты начала»
         } else if (presetId === "yearly") {
             editor.frequency = "yearly"; editor.interval = 1
+            editor.yearlyMonth = 0
+            editor.yearlyDay = 0
         }
         editor.ruleEdited()
     }
@@ -115,7 +122,8 @@ ColumnLayout {
             spacing: Theme.spacingSm
 
             Label {
-                text: "Повторять каждые"
+                text: "Интервал"
+                Layout.preferredWidth: 100
                 font.pixelSize: Theme.fontCaption
                 font.family: Theme.fontFamily
                 color: Theme.textSecondary
@@ -131,13 +139,16 @@ ColumnLayout {
                     editor.ruleEdited()
                 }
             }
-            ComboBox {
+            AppComboBox {
                 id: freqCombo
+                Layout.preferredWidth: 148
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
                 model: [
-                    { text: "дней", value: "daily" },
-                    { text: "недель", value: "weekly" },
-                    { text: "месяцев", value: "monthly" },
-                    { text: "лет", value: "yearly" }
+                    { text: Theme.plural(editor.interval, "день", "дня", "дней"), value: "daily" },
+                    { text: Theme.plural(editor.interval, "неделя", "недели", "недель"), value: "weekly" },
+                    { text: Theme.plural(editor.interval, "месяц", "месяца", "месяцев"), value: "monthly" },
+                    { text: Theme.plural(editor.interval, "год", "года", "лет"), value: "yearly" }
                 ]
                 textRole: "text"
                 valueRole: "value"
@@ -211,10 +222,12 @@ ColumnLayout {
         // Число месяца (monthly). 0 = «как у даты начала».
         RowLayout {
             visible: editor.frequency === "monthly"
+            Layout.fillWidth: true
             spacing: Theme.spacingSm
 
             Label {
                 text: "Число месяца"
+                Layout.preferredWidth: 100
                 font.pixelSize: Theme.fontCaption
                 font.family: Theme.fontFamily
                 color: Theme.textSecondary
@@ -230,12 +243,12 @@ ColumnLayout {
                 }
             }
             Label {
-                text: "0 — как у даты начала; 29–31 бывают не в каждом месяце"
+                text: "0 означает число даты начала. Дни с 29 по 31 есть не в каждом месяце."
                 font.pixelSize: Theme.fontCaption - 1
                 font.family: Theme.fontFamily
                 color: Theme.textMuted
                 Layout.fillWidth: true
-                elide: Text.ElideRight
+                wrapMode: Text.WordWrap
             }
         }
     }
@@ -247,16 +260,20 @@ ColumnLayout {
 
         Label {
             text: "Окончание"
+            Layout.preferredWidth: 100
             font.pixelSize: Theme.fontCaption
             font.family: Theme.fontFamily
             color: Theme.textSecondary
         }
-        ComboBox {
+        AppComboBox {
             id: endCombo
+            Layout.preferredWidth: 168
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBody
             model: [
                 { text: "Никогда", value: "never" },
                 { text: "До даты", value: "until" },
-                { text: "После N раз", value: "count" }
+                { text: "Число повторов", value: "count" }
             ]
             textRole: "text"
             valueRole: "value"
@@ -273,7 +290,7 @@ ColumnLayout {
         DatePickerField {
             id: untilField
             visible: editor.endMode === "until"
-            Layout.preferredWidth: 170
+            Layout.preferredWidth: 232
             onDateTextChanged: {
                 if (editor.endMode === "until"
                         && editor.untilDateText !== dateText) {

@@ -17,6 +17,7 @@ Dialog {
     focus: true
     closePolicy: Popup.CloseOnEscape
     width: Math.min(680, (parent ? parent.width : 680) - 32)
+    background: Panel { radius: Theme.radiusLarge }
     title: "Конфликт экземпляра серии Google"
 
     contentItem: ColumnLayout {
@@ -34,8 +35,9 @@ Dialog {
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }
-        RowLayout {
+        Flow {
             Layout.fillWidth: true
+            spacing: Theme.spacingSm
             AppButton {
                 text: "Использовать Google"
                 enabled: dialog.conflictData.canUseGoogle !== false
@@ -58,7 +60,6 @@ Dialog {
                     dialog.close()
                 }
             }
-            Item { Layout.fillWidth: true }
             AppButton {
                 text: "Пока не решать"
                 variant: "ghost"

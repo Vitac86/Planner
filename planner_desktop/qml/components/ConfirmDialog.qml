@@ -49,7 +49,7 @@ Dialog {
         color: Theme.surface
         border.color: Theme.border
         border.width: 1
-        layer.enabled: true
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.shadowColor

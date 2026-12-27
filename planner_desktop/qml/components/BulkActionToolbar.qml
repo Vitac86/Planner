@@ -1,104 +1,191 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-
 import "../theme"
 
+// Keep the task list visible while selecting a range in a small window.
 Panel {
     id: toolbar
     property var vm: null
     property bool compact: false
+    readonly property bool narrow: width < 560
     signal deleteRequested()
 
-    implicitHeight: content.implicitHeight + 2 * Theme.spacingMd
+    property bool addingTag: false
+
+    function cancelTag() {
+        addingTag = false
+        tagField.clear()
+        tagError.text = ""
+    }
+    function applyTag() {
+        if (!vm || !tagField.text.trim()) return
+        const result = vm.createTag(tagField.text)
+        if (!result.ok) {
+            tagError.text = result.error
+            tagField.forceActiveFocus()
+            return
+        }
+        toolbar.cancelTag()
+        vm.bulkAddTag(result.id)
+    }
+    onVisibleChanged: if (!visible && addingTag) cancelTag()
+    implicitHeight: (addingTag ? entry.implicitHeight : actions.implicitHeight) + 16
     borderColor: Theme.accentSoftBorder
     color: Theme.accentSoft
-
     Accessible.role: Accessible.ToolBar
     Accessible.name: vm ? vm.selectionStatus : "Пакетные действия"
 
     ColumnLayout {
-        id: content
+        id: entry
         anchors.fill: parent
-        anchors.margins: Theme.spacingMd
-        spacing: Theme.spacingSm
-
+        anchors.margins: 8
+        visible: toolbar.addingTag
+        spacing: Theme.spacingXs
         RowLayout {
             Layout.fillWidth: true
-            AppIcon { name: "check"; size: 17; color: Theme.accent }
-            Label {
-                text: toolbar.vm ? toolbar.vm.selectionStatus : ""
-                font.pixelSize: Theme.fontBody
-                font.family: Theme.fontFamily
-                font.weight: Font.DemiBold
-                color: Theme.textPrimary
-                Accessible.role: Accessible.StatusBar
-                Accessible.name: text
+            spacing: Theme.spacingXs
+            AppTextField {
+                id: tagField
+                objectName: "bulkNewTagName"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 70
+                placeholderText: "Новый тег для выбранных задач"
+                Accessible.name: placeholderText
+                onTextEdited: tagError.text = ""
+                Keys.onReturnPressed: toolbar.applyTag()
+                Keys.onEnterPressed: toolbar.applyTag()
+                Keys.onEscapePressed: toolbar.cancelTag()
             }
-            Item { Layout.fillWidth: true }
             AppButton {
-                text: toolbar.compact ? "" : "Снять выбор"
+                text: toolbar.narrow ? "" : "Добавить"
+                iconName: "plus"
+                variant: "primary"
+                Accessible.name: "Добавить тег выбранным задачам"
+                enabled: !!tagField.text.trim()
+                onClicked: toolbar.applyTag()
+            }
+            IconButton {
                 iconName: "close"
-                variant: "ghost"
-                Accessible.name: "Снять выбор задач"
-                onClicked: if (toolbar.vm) toolbar.vm.clearSelection()
+                tip: "Отменить добавление тега"
+                onClicked: toolbar.cancelTag()
             }
         }
-
-        Flow {
+        Label {
+            id: tagError
             Layout.fillWidth: true
-            spacing: Theme.spacingSm
-            AppButton {
-                text: "Выполнить"; iconName: "check"; variant: "secondary"
-                Accessible.name: "Отметить выбранные задачи выполненными"
-                onClicked: toolbar.vm.bulkComplete()
+            visible: text.length > 0
+            textFormat: Text.PlainText
+            color: Theme.danger
+            wrapMode: Text.WordWrap
+            Accessible.role: Accessible.AlertMessage
+        }
+    }
+
+    RowLayout {
+        id: actions
+        visible: !toolbar.addingTag
+        anchors.fill: parent
+        anchors.margins: 8
+        spacing: 6
+        Label {
+            Layout.leftMargin: 6
+            Layout.fillWidth: true
+            text: toolbar.vm ? "Выбрано " + toolbar.vm.selectedCount : ""
+            font.pixelSize: Theme.fontBody
+            font.weight: Font.DemiBold
+            color: Theme.textPrimary
+            elide: Text.ElideRight
+        }
+        AppButton {
+            text: toolbar.narrow ? "" : "Выполнить"
+            iconName: "check"
+            Accessible.name: "Выполнить выбранные задачи"
+            ToolTip.visible: hovered && toolbar.narrow
+            ToolTip.text: Accessible.name
+            onClicked: toolbar.vm.bulkComplete()
+        }
+        AppButton {
+            text: toolbar.narrow ? "" : "На завтра"
+            iconName: "calendar"
+            Accessible.name: "Перенести выбранные задачи на завтра"
+            ToolTip.visible: hovered && toolbar.narrow
+            ToolTip.text: Accessible.name
+            onClicked: toolbar.vm.bulkPostponeTomorrow()
+        }
+        AppButton {
+            objectName: "bulkOptions"
+            text: "Ещё"
+            iconName: "chevron-down"
+            onClicked: more.open()
+            AppMenu {
+                id: more
+                // Material returns focus to the menu button at the end of its exit animation.
+                onClosed: if (toolbar.addingTag) Qt.callLater(() => {
+                    if (toolbar.addingTag) tagField.forceActiveFocus()
+                })
+                width: 226
+                y: parent.height
+                x: parent.width - width
+                MenuItem { text: "Вернуть в работу"; onTriggered: toolbar.vm.bulkRestore() }
+                MenuItem { text: "Снять дату"; onTriggered: toolbar.vm.bulkUnschedule() }
+                AppMenu {
+                    id: priorities
+                    title: "Приоритет"
+                    Instantiator {
+                        model: Theme.priorityNames
+                        delegate: MenuItem {
+                            required property int index
+                            required property string modelData
+                            text: modelData
+                            onTriggered: toolbar.vm.bulkSetPriority(index)
+                        }
+                        onObjectAdded: (index, object) => priorities.insertItem(index, object)
+                        onObjectRemoved: (index, object) => priorities.removeItem(object)
+                    }
+                }
+                component TagMenu: AppMenu {
+                    id: tags
+                    property bool adding: true
+                    title: adding ? "Добавить тег" : "Убрать тег"
+                    enabled: count > 0
+                    Instantiator {
+                        model: toolbar.vm && toolbar.visible ? toolbar.vm.availableTags : []
+                        delegate: MenuItem {
+                            required property var modelData
+                            text: modelData.name
+                            onTriggered: {
+                                if (tags.adding) toolbar.vm.bulkAddTag(modelData.id)
+                                else toolbar.vm.bulkRemoveTag(modelData.id)
+                            }
+                        }
+                        onObjectAdded: (index, object) => tags.insertItem(index, object)
+                        onObjectRemoved: (index, object) => tags.removeItem(object)
+                    }
+                }
+                MenuItem {
+                    objectName: "bulkNewTagAction"
+                    text: "Создать тег…"
+                    onTriggered: {
+                        toolbar.addingTag = true
+                        Qt.callLater(() => { if (toolbar.addingTag) tagField.forceActiveFocus() })
+                    }
+                }
+                TagMenu {}
+                TagMenu { adding: false }
             }
-            AppButton {
-                text: "В работу"; iconName: "refresh"; variant: "secondary"
-                Accessible.name: "Вернуть выбранные задачи в работу"
-                onClicked: toolbar.vm.bulkRestore()
-            }
-            AppButton {
-                text: "На завтра"; iconName: "calendar"; variant: "secondary"
-                Accessible.name: "Перенести выбранные задачи на завтра"
-                onClicked: toolbar.vm.bulkPostponeTomorrow()
-            }
-            AppButton {
-                text: "Без даты"; iconName: "calendar"; variant: "secondary"
-                Accessible.name: "Снять расписание у выбранных задач"
-                onClicked: toolbar.vm.bulkUnschedule()
-            }
-            ComboBox {
-                id: priorityCombo
-                width: 150
-                model: ["Без приоритета", "Низкий", "Средний", "Высокий"]
-                Accessible.name: "Приоритет для выбранных задач"
-                onActivated: toolbar.vm.bulkSetPriority(currentIndex)
-            }
-            ComboBox {
-                id: tagCombo
-                width: 150
-                model: toolbar.vm ? toolbar.vm.availableTags : []
-                textRole: "name"
-                Accessible.name: "Тег для пакетного действия"
-            }
-            AppButton {
-                text: "+ тег"; variant: "secondary"
-                enabled: tagCombo.currentIndex >= 0
-                Accessible.name: "Добавить выбранный тег ко всем выбранным задачам"
-                onClicked: toolbar.vm.bulkAddTag(tagCombo.model[tagCombo.currentIndex].id)
-            }
-            AppButton {
-                text: "− тег"; variant: "secondary"
-                enabled: tagCombo.currentIndex >= 0
-                Accessible.name: "Убрать выбранный тег у всех выбранных задач"
-                onClicked: toolbar.vm.bulkRemoveTag(tagCombo.model[tagCombo.currentIndex].id)
-            }
-            AppButton {
-                text: "Удалить"; iconName: "trash"; variant: "danger"
-                Accessible.name: "Удалить выбранные задачи с подтверждением"
-                onClicked: toolbar.deleteRequested()
-            }
+        }
+        IconButton {
+            iconName: "trash"
+            tip: "Удалить выбранные задачи"
+            hoverGlyphColor: Theme.danger
+            hoverBg: Theme.dangerSoft
+            onClicked: toolbar.deleteRequested()
+        }
+        IconButton {
+            iconName: "close"
+            tip: "Снять выбор"
+            onClicked: toolbar.vm.clearSelection()
         }
     }
 }

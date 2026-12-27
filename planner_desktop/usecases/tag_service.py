@@ -71,14 +71,27 @@ class TagService:
             updated_at=utc_now(),
         )
         try:
-            return self.repository.update(updated)
+            stored = self.repository.update(updated)
         except (sqlite3.IntegrityError, ValueError) as exc:
             raise TagNameConflictError(
                 "Тег с таким названием уже существует."
             ) from exc
 
+        self._refresh_in_memory_links()
+        return stored
+
+    def _refresh_in_memory_links(self) -> None:
+        # The demo repository holds Task objects directly, without SQLite joins.
+        from planner_desktop.repositories.fake_task_repository import FakeTaskRepository
+        if isinstance(self.task_repository, FakeTaskRepository):
+            for task in self.task_repository.list_all():
+                task.tags = tuple(tag.name for tag in self.tags_for_task(task.uid))
+
     def delete(self, tag_id: int) -> bool:
-        return self.repository.delete(int(tag_id))
+        deleted = self.repository.delete(int(tag_id))
+        if deleted:
+            self._refresh_in_memory_links()
+        return deleted
 
     def tags_for_task(self, task_uid: str) -> List[Tag]:
         return self.repository.list_for_task(task_uid)

@@ -58,8 +58,8 @@ class OccurrenceMaterializer:
     ) -> None:
         self._service = recurrence_service
         self._buffer = timedelta(days=max(0, int(buffer_days)))
-        self._covered_start: Optional[date] = None
-        self._covered_end: Optional[date] = None
+        # A jump to a distant date must not mark the gap as materialized.
+        self._covered: list[tuple[date, date]] = []
         self._running = False
         self._lock = RLock()
         recurrence_service.add_change_listener(self.invalidate)
@@ -71,18 +71,28 @@ class OccurrenceMaterializer:
     def invalidate(self) -> None:
         """Серии изменились: покрытый диапазон больше не гарантирован."""
         with self._lock:
-            self._covered_start = None
-            self._covered_end = None
+            self._covered.clear()
 
     @property
     def covered_start(self) -> Optional[date]:
         with self._lock:
-            return self._covered_start
+            return self._covered[0][0] if self._covered else None
 
     @property
     def covered_end(self) -> Optional[date]:
         with self._lock:
-            return self._covered_end
+            return self._covered[-1][1] if self._covered else None
+
+    def _remember(self, start: date, end: date) -> None:
+        """Merge only adjacent or overlapping inclusive ranges, under _lock."""
+        merged: list[tuple[date, date]] = []
+        for first, last in sorted([*self._covered, (start, end)]):
+            if merged and (first - merged[-1][1]).days <= 1:
+                previous_start, previous_end = merged[-1]
+                merged[-1] = (previous_start, max(previous_end, last))
+            else:
+                merged.append((first, last))
+        self._covered = merged
 
     def ensure_range(
         self, range_start: date, range_end: date
@@ -100,12 +110,7 @@ class OccurrenceMaterializer:
             end = range_end + self._buffer
             if (end - start).days > MAX_RANGE_DAYS:
                 end = start + timedelta(days=MAX_RANGE_DAYS)
-            if (
-                self._covered_start is not None
-                and self._covered_end is not None
-                and start >= self._covered_start
-                and end <= self._covered_end
-            ):
+            if any(first <= start and end <= last for first, last in self._covered):
                 return MaterializationResult()  # диапазон уже обеспечен
 
             self._running = True
@@ -115,11 +120,7 @@ class OccurrenceMaterializer:
                 self._running = False
             # ensure с created>0 уведомил слушателей и сбросил кэш; фиксируем
             # свежепокрытый диапазон ПОСЛЕ, чтобы кэш был валиден.
-            if self._covered_start is None or self._covered_end is None:
-                self._covered_start, self._covered_end = start, end
-            else:
-                self._covered_start = min(self._covered_start, start)
-                self._covered_end = max(self._covered_end, end)
+            self._remember(start, end)
             return MaterializationResult.from_ensure(ensure)
 
     def ensure_day(self, day: date) -> MaterializationResult:

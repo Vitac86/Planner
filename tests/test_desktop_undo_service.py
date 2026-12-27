@@ -241,6 +241,11 @@ def test_pull_with_old_snapshot_cannot_overwrite_undo(stack, monkeypatch):
     assert stack.worker_queue.has_pending_op(stack.task.uid)
     monkeypatch.undo()
     stack.engine.sync_once()
+    assert active_remote(stack)[0].summary == "Remote reply in flight"
+    conflict, = stack.worker_queue.list_terminal_ops()
+    assert "412" in conflict.last_error
+    stack.ui_queue.retry_terminal_op(conflict.id, choice="local")
+    stack.engine.sync_once()
     assert active_remote(stack)[0].summary == "Original"
 
 
@@ -350,8 +355,8 @@ def test_late_patch_reply_preserves_inverse_move_for_next_sync(stack, monkeypatc
     remote_patch = stack.gateway.patch_event
     outcomes = []
 
-    def reply_after_undo(event_id, patch):
-        result = remote_patch(event_id, patch)
+    def reply_after_undo(event_id, patch, **kwargs):
+        result = remote_patch(event_id, patch, **kwargs)
         outcomes.append(stack.undo.undo())
         return result
 

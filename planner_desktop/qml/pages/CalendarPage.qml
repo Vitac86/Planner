@@ -14,22 +14,73 @@ Item {
     readonly property bool wide: layoutMode === "wide"
     readonly property bool compact: layoutMode === "compact"
     readonly property var selTask: calendarVm.selectedTask
+    readonly property var selectedUids: calendarVm.selectedUids
+    readonly property bool interacting: calendarVm.dragging || calendarVm.resizing
+    property bool extendingSelection: false
+    readonly property bool inspecting: !!selTask && !calendarVm.hasMultiSelection
+                                       && !interacting && !extendingSelection
+    readonly property bool smallToolbar: width < 840
+    readonly property bool bulk: calendarVm.hasMultiSelection && !interacting
     readonly property bool dialogsOpen: editorDialog.visible
                                         || confirmDeleteDialog.visible
                                         || confirmBulkDeleteDialog.visible
                                         || occurrenceMoveConfirm.visible
                                         || snoozeMenu.visible
                                         || newTaskMenu.visible
-                                        || undatedDrawer.visible
+                                        || undatedDrawer.visible || inspectorDrawer.visible
     readonly property bool gridFocused: timeGrid.gridFocused
     property bool agendaExpanded: false
     property var focusReturnItem: null
     property string selectedGridDate: ""
     property int selectedGridMinute: -1
 
+    readonly property string selectedTime: selectedGridMinute < 0 ? ""
+        : String(Math.floor(selectedGridMinute / 60)).padStart(2, "0")
+          + ":" + String(selectedGridMinute % 60).padStart(2, "0")
+
+    onWideChanged: {
+        if (wide && inspectorDrawer.visible) inspectorDrawer.close()
+        if (wide && undatedDrawer.visible) undatedDrawer.close()
+    }
     onLayoutModeChanged: calendarVm.setResponsiveMode(layoutMode)
     Component.onCompleted: calendarVm.setResponsiveMode(layoutMode)
     onVisibleChanged: if (visible) timeGrid.ensureInitialScroll(false)
+
+    function resetTime() {
+        selectedGridMinute = -1
+        selectedGridDate = ""
+    }
+    function selectTime(dateText, minute) {
+        calendarVm.clearSelection()
+        calendarVm.selectDate(dateText)
+        selectedGridDate = dateText
+        selectedGridMinute = minute
+        timeGrid.forceActiveFocus()
+    }
+    function suggestTime() {
+        var time = calendarVm.suggestFreeTime()
+        if (time) {
+            var minute = Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
+            selectTime(calendarVm.selectedDateText, minute)
+            timeGrid.scrollToMinute(minute)
+            newScheduledTask()
+        }
+    }
+    function selectGridEvent(uid, dateText) {
+        page.extendingSelection = false
+        calendarVm.selectDate(dateText)
+        calendarVm.selectEvent(uid)
+        if (!page.wide && calendarVm.selectedUid === uid)
+            inspectorDrawer.open()
+    }
+    function openDaily(uid, dateText) {
+        page.extendingSelection = false
+        page.resetTime()
+        inspectorDrawer.close()
+        calendarVm.selectDailyDate(dateText)
+        page.agendaExpanded = true
+        Qt.callLater(dailyList.reveal, uid)
+    }
 
     Timer {
         interval: 60000
@@ -40,6 +91,17 @@ Item {
 
     Connections {
         target: calendarVm
+        function onSelectionChanged() {
+            if (calendarVm.selectedDateText !== page.selectedGridDate)
+                page.resetTime()
+        }
+        function onSelectedTaskChanged() {
+            if (calendarVm.selectedUid) page.resetTime()
+        }
+        function onGridConfigChanged() {
+            page.resetTime()
+            timeGrid.ensureInitialScroll(true)
+        }
         function onOccurrenceScheduleConfirmationRequested() {
             occurrenceMoveConfirm.accepted = false
             occurrenceMoveConfirm.openFor(calendarVm.selectedUid)
@@ -56,11 +118,18 @@ Item {
     }
 
     function selectTask(uid, ctrl, shift) {
+        page.extendingSelection = !!ctrl || !!shift
         calendarVm.selectTaskWithModifiers(uid, !!ctrl, !!shift)
         if (!page.wide && calendarVm.selectedCount === 1 && !ctrl && !shift)
             inspectorDrawer.open()
         else if (calendarVm.selectedCount > 1)
             inspectorDrawer.close()
+    }
+
+    function editTags(uid) {
+        if (inspectorDrawer.visible)
+            inspectorDrawer.close()
+        editorDialog.openForTags(uid)
     }
 
     function editEvent(uid) {
@@ -71,7 +140,7 @@ Item {
 
     function newTask() { editorDialog.openForCreate(calendarVm.selectedDateText) }
     function newScheduledTask() {
-        editorDialog.openForCreateScheduled(calendarVm.selectedDateText)
+        editorDialog.openForCreateScheduled(calendarVm.selectedDateText, page.selectedTime)
     }
     // Ctrl+Alt+N: новая задача из шаблона (редактор + выбор шаблона).
     function newTaskFromTemplate() {
@@ -81,6 +150,8 @@ Item {
     function openSelected() {
         if (calendarVm.selectedUid !== "")
             editEvent(calendarVm.selectedUid)
+        else if (page.selectedTime)
+            newScheduledTask()
     }
     function toggleSelected() {
         if (calendarVm.selectedUid !== "")
@@ -93,10 +164,11 @@ Item {
             confirmDeleteDialog.openFor(calendarVm.selectedUid)
     }
     function duplicateSelected() {
-        if (calendarVm.selectedCount === 1)
-            calendarVm.duplicateTask(calendarVm.selectedUids[0])
+        if (!calendarVm.hasMultiSelection && calendarVm.selectedUid)
+            calendarVm.duplicateTask(calendarVm.selectedUid)
     }
     function clearSelection() {
+        resetTime()
         inspectorDrawer.close()
         calendarVm.clearSelection()
     }
@@ -119,7 +191,7 @@ Item {
     }
     function routeGridPointerToUndated(x, y, shift) {
         var target = page.wide ? undatedWide : undatedDrawerPanel
-        if (!target || !target.visible)
+        if (!target || !target.visible || (!page.wide && !undatedDrawer.visible))
             return
         var point = timeGrid.mapToItem(target, x, y)
         if (page._inside(target, point))
@@ -130,7 +202,7 @@ Item {
         timeGrid.updateInteractionPointer(point.x, point.y, shift)
     }
     function selectUndatedTask(uid, ctrl, shift) {
-        if (undatedDrawer.visible)
+        if (undatedDrawer.visible && !ctrl && !shift)
             undatedDrawer.close()
         page.selectTask(uid, ctrl, shift)
     }
@@ -138,9 +210,18 @@ Item {
     function selectNextDay() { calendarVm.nextDay() }
     function selectPrevPeriod() { calendarVm.previousPeriod() }
     function selectNextPeriod() { calendarVm.nextPeriod() }
-    function selectPrevEvent() { calendarVm.selectPreviousEvent() }
-    function selectNextEvent() { calendarVm.selectNextEvent() }
+    function selectPrevEvent() {
+        page.extendingSelection = false
+        calendarVm.selectPreviousEvent()
+        timeGrid.revealSelectedEvent()
+    }
+    function selectNextEvent() {
+        page.extendingSelection = false
+        calendarVm.selectNextEvent()
+        timeGrid.revealSelectedEvent()
+    }
     function goToToday() {
+        resetTime()
         calendarVm.goToToday()
         timeGrid.ensureInitialScroll(true)
     }
@@ -158,7 +239,7 @@ Item {
         PageHeader {
             title: "Календарь"
             subtitle: calendarVm.periodTitle
-            stackActions: page.compact
+            stackActions: page.width < 535
             Layout.fillWidth: true
 
             AppButton {
@@ -195,17 +276,23 @@ Item {
                 ToolTip.visible: page.compact && hovered
                 ToolTip.text: "Задача на выбранный день"
 
-                Menu {
+                AppMenu {
                     id: newTaskMenu
                     objectName: "calendarNewTaskMenu"
                     y: parent.height
+                    width: 250
+                    x: parent.width - width
                     MenuItem {
-                        text: "Обычная задача"
+                        text: "На весь день"
                         onTriggered: page.newTask()
                     }
                     MenuItem {
-                        text: "Запланированная задача"
+                        text: page.selectedTime ? "На " + page.selectedTime : "Указать время"
                         onTriggered: page.newScheduledTask()
+                    }
+                    MenuItem {
+                        text: "Найти свободное время"
+                        onTriggered: page.suggestTime()
                     }
                     MenuSeparator {}
                     MenuItem {
@@ -224,27 +311,46 @@ Item {
             CalendarViewModeSwitch {
                 options: calendarVm.displayModeOptions
                 current: calendarVm.displayMode
-                compact: page.compact
+                compact: page.width < 600
                 onSelected: value => calendarVm.setDisplayMode(value)
             }
             Item { Layout.fillWidth: true }
-            Badge {
-                visible: page.selectedGridMinute >= 0 && !page.compact
-                text: "Выбрано " + String(Math.floor(page.selectedGridMinute / 60)).padStart(2, "0")
-                      + ":" + String(page.selectedGridMinute % 60).padStart(2, "0")
-                fg: Theme.textSecondary
-                bg: Theme.surfacePressed
-            }
-            InteractionHint {
-                visible: calendarVm.dragging || calendarVm.resizing
-                text: calendarVm.proposalMessage
-                valid: calendarVm.proposalValid
-                Layout.maximumWidth: page.compact ? 180 : 320
+            Label {
+                visible: page.wide && !page.interacting && !page.selectedTime && !page.bulk
+                text: "Двойной щелчок по сетке откроет новую задачу"
+                font.pixelSize: Theme.fontCaption
+                color: Theme.textMuted
+                elide: Text.ElideRight
+                Layout.minimumWidth: 0
             }
             AppButton {
-                visible: !page.wide
-                text: page.compact ? "" : "Без даты (" + calendarVm.undatedTaskCount + ")"
-                iconName: "calendar"
+                objectName: "calendarTimeAction"
+                visible: !page.interacting && !page.bulk
+                text: page.selectedTime ? "На " + page.selectedTime
+                      : page.smallToolbar ? "" : "Найти время"
+                iconName: page.selectedTime ? "plus" : "clock"
+                variant: page.selectedTime ? "primary" : "secondary"
+                enabled: !calendarVm.busy
+                onClicked: page.selectedTime ? page.newScheduledTask() : page.suggestTime()
+                ToolTip.visible: hovered
+                ToolTip.delay: 350
+                ToolTip.text: page.selectedTime
+                    ? "Создать задачу на " + page.selectedTime + " · Enter"
+                    : "Найти свободные " + prefsVm.defaultDurationMinutes
+                      + " мин в рабочие часы выбранного дня"
+                Accessible.name: ToolTip.text
+            }
+            InteractionHint {
+                visible: page.interacting && text.length > 0
+                text: calendarVm.proposalMessage
+                valid: calendarVm.proposalValid
+                Layout.minimumWidth: 0
+                Layout.maximumWidth: page.smallToolbar ? 170 : 320
+            }
+            AppButton {
+                visible: !page.wide && !page.interacting
+                text: page.smallToolbar ? "" : "Без даты (" + calendarVm.undatedTaskCount + ")"
+                iconName: "inbox"
                 variant: undatedDrawer.visible ? "secondary" : "ghost"
                 Accessible.name: "Открыть задачи без даты, "
                                  + calendarVm.undatedTaskCount
@@ -252,18 +358,22 @@ Item {
                     inspectorDrawer.close()
                     undatedDrawer.open()
                 }
-                ToolTip.visible: page.compact && hovered
+                ToolTip.visible: page.smallToolbar && hovered
                 ToolTip.text: "Без даты (" + calendarVm.undatedTaskCount + ")"
             }
             AppButton {
                 objectName: "calendarAgendaToggle"
-                text: page.compact ? "" : (page.agendaExpanded ? "Скрыть агенду" : "Агенда")
+                text: page.smallToolbar ? "" : "План дня"
                 iconName: "note"
                 variant: page.agendaExpanded ? "secondary" : "ghost"
-                Accessible.name: page.agendaExpanded ? "Скрыть агенду" : "Показать агенду"
-                onClicked: page.agendaExpanded = !page.agendaExpanded
-                ToolTip.visible: page.compact && hovered
-                ToolTip.text: page.agendaExpanded ? "Скрыть агенду" : "Агенда и ежедневные"
+                Accessible.name: page.agendaExpanded ? "Скрыть план дня" : "Показать план дня"
+                onClicked: {
+                    if (page.bulk) calendarVm.clearSelection()
+                    page.agendaExpanded = !page.agendaExpanded
+                }
+                ToolTip.visible: hovered
+                ToolTip.delay: 350
+                ToolTip.text: page.agendaExpanded ? "Скрыть план дня" : "Задачи и регулярные дела"
             }
         }
 
@@ -274,6 +384,7 @@ Item {
             spacing: Theme.spacingLg
 
             ColumnLayout {
+                id: calendarArea
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 0
@@ -283,7 +394,8 @@ Item {
                 Panel {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.minimumHeight: page.compact ? 300 : 360
+                    visible: !page.bulk
+                    Layout.minimumHeight: 0
                     clip: true
                     elevationOpacity: 0.08
 
@@ -294,6 +406,7 @@ Item {
                         days: calendarVm.gridDays
                         currentTimeData: calendarVm.currentTimeIndicator
                         selectedUid: calendarVm.selectedUid
+                        selectedMinute: page.selectedGridMinute
                         visibleStartHour: calendarVm.visibleStartHour
                         visibleEndHour: calendarVm.visibleEndHour
                         initialScrollMinute: calendarVm.initialScrollMinute
@@ -303,12 +416,24 @@ Item {
                         resizing: calendarVm.resizing
                         dropPreview: calendarVm.dropPreviewGeometry
                         resizePreview: calendarVm.resizePreview
-                        onDaySelected: index => calendarVm.selectDay(index)
-                        onEventSelected: uid => page.selectTask(uid)
+                        onDaySelected: index => {
+                            page.clearSelection()
+                            calendarVm.selectDay(index)
+                        }
+                        onDayOverviewRequested: index => {
+                            page.clearSelection()
+                            calendarVm.selectDay(index)
+                            calendarVm.setFilter("all")
+                            page.agendaExpanded = true
+                            dayList.positionViewAtBeginning()
+                        }
+                        onEventSelected: (uid, dateText) => page.selectGridEvent(uid, dateText)
+                        onDailyRequested: (uid, dateText) => page.openDaily(uid, dateText)
                         onEventEditRequested: uid => page.editEvent(uid)
-                        onEmptyTimeSelected: (dateText, minute) => {
-                            page.selectedGridDate = dateText
-                            page.selectedGridMinute = minute
+                        onEmptyTimeSelected: (dateText, minute) => page.selectTime(dateText, minute)
+                        onEmptyTimeActivated: (dateText, minute) => {
+                            page.selectTime(dateText, minute)
+                            page.newScheduledTask()
                         }
                         onDragStarted: (uid, sourceKind) =>
                             calendarVm.beginDrag(uid, sourceKind)
@@ -330,10 +455,11 @@ Item {
                 Panel {
                     id: agendaPanel
                     objectName: "calendarAgendaPanel"
-                    visible: page.agendaExpanded
+                    visible: page.agendaExpanded || page.bulk
                     Layout.fillWidth: true
-                    Layout.preferredHeight: page.compact ? 245 : 275
-                    Layout.minimumHeight: page.compact ? 220 : 250
+                    Layout.fillHeight: page.bulk
+                    Layout.preferredHeight: Math.min(300, Math.max(210, calendarArea.height - 212))
+                    Layout.minimumHeight: 0
                     elevationOpacity: 0.07
 
                     ColumnLayout {
@@ -360,9 +486,8 @@ Item {
                                     Layout.fillWidth: true
                                 }
                                 Label {
-                                    text: calendarVm.selectedTaskTotal + " задач · "
-                                          + calendarVm.selectedCompletedCount + " выполнено · "
-                                          + calendarVm.selectedDailyCount + " ежедневных"
+                                    text: "Выполнено " + calendarVm.selectedCompletedCount + " из "
+                                          + calendarVm.selectedTaskTotal + " · Регулярные " + calendarVm.selectedDailyCount
                                     font.pixelSize: Theme.fontCaption
                                     font.family: Theme.fontFamily
                                     color: Theme.textMuted
@@ -395,13 +520,13 @@ Item {
                                         { label: "Все", value: "all" },
                                         { label: "Актив.", value: "active" },
                                         { label: "Готовые", value: "completed" },
-                                        { label: "Ежедн.", value: "daily" }
+                                        { label: "Регул.", value: "daily" }
                                       ]
                                     : [
                                         { label: "Все", value: "all", count: calendarVm.selectedTaskTotal },
                                         { label: "Активные", value: "active", count: calendarVm.selectedActiveCount },
                                         { label: "Выполненные", value: "completed", count: calendarVm.selectedCompletedCount },
-                                        { label: "Ежедневные", value: "daily", count: calendarVm.selectedDailyCount }
+                                        { label: "Регулярные", value: "daily", count: calendarVm.selectedDailyCount }
                                       ]
                                 onSelected: value => calendarVm.setFilter(value)
                             }
@@ -419,7 +544,8 @@ Item {
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            Layout.minimumHeight: 80
+                            Layout.minimumHeight: 0
+                            clip: true
 
                             ListView {
                                 id: dayList
@@ -443,7 +569,7 @@ Item {
                                     isAllDay: modelData.isAllDay
                                     priority: modelData.priority
                                     completed: modelData.completed
-                                    hasPendingSync: modelData.hasPendingSync
+                                    hasPendingSync: modelData.hasPendingSync && settingsVm.googleConnected
                                     isLinked: modelData.isLinked
                                     isScheduled: modelData.isScheduled
                                     isRecurring: modelData.isRecurring
@@ -452,40 +578,60 @@ Item {
                                     tags: modelData.tags || []
                                     tagOverflow: modelData.tagOverflow || 0
                                     actionsEnabled: !calendarVm.busy
-                                    selected: calendarVm.isTaskSelected(modelData.uid)
+                                    selected: page.selectedUids.indexOf(modelData.uid) >= 0
+                                    multiSelection: page.bulk
+                                    onBulkDeleteRequested: confirmBulkDeleteDialog.openFor("bulk")
                                     onSelectionRequested: (uid, ctrl, shift) => page.selectTask(uid, ctrl, shift)
                                     onToggled: uid => calendarVm.toggleCompleted(uid)
                                     onDuplicateRequested: uid => calendarVm.duplicateTask(uid)
-                                    onTagClicked: name => {
-                                        searchVm.toggleTagFilter(name)
-                                        searchVm.openSearch()
-                                    }
+                                    onTagClicked: name => searchVm.openForTag(name)
+                                    onTagsRequested: uid => page.editTags(uid)
                                     onEditRequested: uid => page.editEvent(uid)
                                     onDeleteRequested: uid => confirmDeleteDialog.openFor(uid)
-                                    onSnoozeRequested: uid => snoozeMenu.openFor(uid)
+                                    onSnoozeRequested: (uid, anchor) => snoozeMenu.openFor(uid, anchor)
                                 }
                             }
 
                             ListView {
                                 id: dailyList
+                                objectName: "calendarDailyList"
                                 anchors.fill: parent
                                 clip: true
                                 spacing: Theme.spacingSm
-                                visible: calendarVm.filterMode === "daily"
-                                         && calendarVm.selectedDayDailyTasks.length > 0
+                                visible: calendarVm.filterMode === "daily" && count > 0
                                 model: calendarVm.selectedDayDailyTasks
                                 boundsBehavior: Flickable.StopAtBounds
                                 ScrollBar.vertical: ScrollBar {}
 
+                                function reveal(uid) {
+                                    if (!visible) return
+                                    for (var i = 0; i < count; ++i) {
+                                        if (model[i].uid !== uid) continue
+                                        currentIndex = i
+                                        positionViewAtIndex(i, ListView.Contain)
+                                        forceActiveFocus()
+                                        return
+                                    }
+                                }
+                                function toggle(uid) {
+                                    if (calendarVm.toggleDailyCompleted(uid))
+                                        Qt.callLater(dailyList.reveal, uid)
+                                }
+                                Keys.onSpacePressed: if (currentItem) toggle(currentItem.modelData.uid)
+                                Keys.onReturnPressed: if (currentItem) toggle(currentItem.modelData.uid)
+                                Keys.onEnterPressed: if (currentItem) toggle(currentItem.modelData.uid)
+
                                 delegate: Rectangle {
                                     required property var modelData
+                                    objectName: "calendarDaily_" + modelData.uid
+                                    readonly property bool focused: ListView.isCurrentItem && dailyList.activeFocus
                                     width: dailyList.width
                                     implicitHeight: 48
                                     radius: Theme.radiusSmall
                                     color: modelData.done ? Theme.successSoft : Theme.surfaceMuted
-                                    border.color: modelData.done
-                                                  ? Theme.successSoftBorder : Theme.border
-                                    border.width: 1
+                                    border.color: focused ? Theme.focusRing
+                                                  : modelData.done ? Theme.successSoftBorder : Theme.border
+                                    border.width: focused ? 2 : 1
 
                                     RowLayout {
                                         anchors.fill: parent
@@ -516,88 +662,58 @@ Item {
                                             elide: Text.ElideRight
                                             Layout.fillWidth: true
                                         }
-                                        Badge { text: "ежедневная"; fg: Theme.accent; bg: Theme.accentSoft }
+                                        Badge { text: "регулярная"; fg: Theme.accent; bg: Theme.accentSoft }
                                     }
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: calendarVm.toggleDailyCompleted(modelData.uid)
+                                        onClicked: dailyList.toggle(modelData.uid)
                                     }
                                     Accessible.role: Accessible.CheckBox
                                     Accessible.name: modelData.title
                                     Accessible.checked: modelData.done
+                                    Accessible.onPressAction: dailyList.toggle(modelData.uid)
                                 }
                             }
 
-                            EmptyState {
+                            Column {
                                 anchors.centerIn: parent
-                                width: parent.width - Theme.spacingXl
-                                visible: calendarVm.filterMode === "daily"
-                                         && calendarVm.selectedDayDailyTasks.length === 0
-                                iconName: "refresh"
-                                text: "На этот день ежедневных нет"
-                                hint: "Маска дней недели не включает выбранную дату"
-                            }
-                            EmptyState {
-                                anchors.centerIn: parent
-                                width: parent.width - Theme.spacingXl
-                                visible: calendarVm.filterMode !== "daily"
-                                         && calendarVm.selectedDayTasks.length === 0
-                                         && calendarVm.selectedTaskTotal === 0
-                                iconName: "calendar"
-                                text: "На этот день задач нет"
-                                hint: "Почасовая сетка остаётся доступной для навигации"
-                                actionText: "Создать задачу"
-                                onActionClicked: page.newTask()
-                            }
-                            EmptyState {
-                                anchors.centerIn: parent
-                                width: parent.width - Theme.spacingXl
-                                visible: calendarVm.filterMode !== "daily"
-                                         && calendarVm.selectedDayTasks.length === 0
-                                         && calendarVm.selectedTaskTotal > 0
-                                iconName: "search"
-                                text: "Нет задач в этом фильтре"
-                                hint: "Выберите другой фильтр"
+                                visible: !dayList.visible && !dailyList.visible
+                                spacing: Theme.spacingSm
+                                Label {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: calendarVm.filterMode === "daily" ? "Нет регулярных дел на этот день"
+                                          : calendarVm.selectedTaskTotal === 0 ? "В плане пока нет задач"
+                                          : "Нет задач по выбранному фильтру"
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontBody
+                                }
+                                AppButton {
+                                    visible: calendarVm.filterMode !== "daily" && parent.parent.height >= 64
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: calendarVm.selectedTaskTotal > 0 ? "Показать все" : "Создать задачу"
+                                    variant: "ghost"
+                                    onClicked: calendarVm.selectedTaskTotal > 0
+                                               ? calendarVm.setFilter("all") : page.newTask()
+                                }
                             }
                         }
                     }
                 }
             }
 
-            UndatedTaskPanel {
-                id: undatedWide
-                objectName: "calendarUndatedWidePanel"
-                visible: page.wide
-                Layout.preferredWidth: 250
-                Layout.maximumWidth: 270
-                Layout.fillHeight: true
-                tasks: calendarVm.undatedTasks
-                selectedUid: calendarVm.selectedUid
-                selectedUids: calendarVm.selectedUids
-                actionsEnabled: !calendarVm.busy
-                persistent: true
-                onTaskSelectionRequested: (uid, ctrl, shift) =>
-                    page.selectUndatedTask(uid, ctrl, shift)
-                onDragStarted: (uid, sourceKind) => calendarVm.beginDrag(uid, sourceKind)
-                onDragPointer: (uid, x, y, shift) =>
-                    page.routeUndatedPointer(undatedWide, x, y, shift)
-                onDragFinished: calendarVm.commitDrop()
-                onDragCanceled: calendarVm.cancelDrag()
-            }
-
-            // Wide layout keeps the inspector as a stable side rail.
+            // A single rail leaves the whole week visible, even at 1240 px.
             ColumnLayout {
                 visible: page.wide
-                Layout.preferredWidth: 320
-                Layout.maximumWidth: 320
+                Layout.preferredWidth: 300
+                Layout.maximumWidth: 300
+                Layout.minimumWidth: 300
                 Layout.fillHeight: true
                 Layout.minimumHeight: 0
                 spacing: Theme.spacingMd
 
                 TaskInspector {
-                    visible: calendarVm.selectedCount === 1
-                             && page.selTask !== null && page.selTask !== undefined
+                    visible: page.inspecting
                     task: page.selTask
                     busy: calendarVm.busy
                     snoozeActions: page.selTask
@@ -606,7 +722,9 @@ Item {
                                  ? calendarVm.taskPresetsFor(page.selTask.uid) : []
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    onTagsRequested: uid => page.editTags(uid)
                     onEditRequested: uid => page.editEvent(uid)
+                    onTrackOverdueRequested: (uid, value) => calendarVm.setTrackOverdue(uid, value)
                     onToggleRequested: uid => calendarVm.toggleCompleted(uid)
                     onDeleteRequested: uid => confirmDeleteDialog.openFor(uid)
                     onDuplicateRequested: uid => calendarVm.duplicateTask(uid)
@@ -620,62 +738,82 @@ Item {
                 }
 
                 Panel {
-                    visible: calendarVm.selectedCount === 0 && !page.selTask
+                    visible: !page.inspecting && !page.agendaExpanded
                     Layout.fillWidth: true
                     implicitHeight: summaryColumn.implicitHeight + 2 * Theme.spacingLg
 
                     ColumnLayout {
                         id: summaryColumn
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
+                        anchors.fill: parent
                         anchors.margins: Theme.spacingLg
-                        spacing: Theme.spacingMd
-                        Label {
-                            text: "Сводка дня"
-                            font.pixelSize: Theme.fontSubtitle
-                            font.family: Theme.fontFamily
-                            font.weight: Font.DemiBold
-                            color: Theme.textPrimary
-                        }
-                        Label {
-                            text: calendarVm.selectedDayTitle
-                            font.pixelSize: Theme.fontBody
-                            font.family: Theme.fontFamily
-                            color: Theme.textSecondary
-                        }
-                        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
-                        Label {
-                            text: "Всего " + calendarVm.selectedTaskTotal
-                                  + " · активных " + calendarVm.selectedActiveCount
-                                  + " · выполнено " + calendarVm.selectedCompletedCount
-                            font.pixelSize: Theme.fontBody
-                            font.family: Theme.fontFamily
-                            color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
+                        spacing: Theme.spacingSm
+                        RowLayout {
                             Layout.fillWidth: true
+                            Label {
+                                text: calendarVm.selectedDayTitle
+                                font.pixelSize: Theme.fontSubtitle
+                                font.weight: Font.DemiBold
+                                color: Theme.textPrimary
+                                Layout.fillWidth: true
+                            }
+                            Badge {
+                                text: "Осталось " + calendarVm.selectedActiveCount
+                                fg: Theme.accent
+                                bg: Theme.accentSoft
+                            }
                         }
                         Label {
-                            text: "Выберите событие в сетке, чтобы открыть инспектор"
+                            text: "Выполнено " + calendarVm.selectedCompletedCount
+                                  + " из " + calendarVm.selectedTaskTotal
+                            color: Theme.textSecondary
                             font.pixelSize: Theme.fontCaption
-                            font.family: Theme.fontFamily
-                            color: Theme.textMuted
-                            wrapMode: Text.WordWrap
+                        }
+                        Rectangle {
                             Layout.fillWidth: true
+                            implicitHeight: 5
+                            color: Theme.ringTrack
+                            radius: 3
+                            Rectangle {
+                                radius: parent.radius
+                                height: parent.height
+                                width: calendarVm.selectedTaskTotal
+                                      ? parent.width * calendarVm.selectedCompletedCount
+                                        / calendarVm.selectedTaskTotal : 0
+                                color: Theme.success
+                            }
                         }
                     }
                 }
-                Item { visible: !page.selTask; Layout.fillHeight: true }
+
+                UndatedTaskPanel {
+                    id: undatedWide
+                    objectName: "calendarUndatedWidePanel"
+                    visible: !page.inspecting
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    tasks: calendarVm.undatedTasks
+                    selectedUid: calendarVm.selectedUid
+                    selectedUids: page.selectedUids
+                    actionsEnabled: !calendarVm.busy
+                    persistent: true
+                    onTaskSelectionRequested: (uid, ctrl, shift) =>
+                        page.selectUndatedTask(uid, ctrl, shift)
+                    onDragStarted: (uid, sourceKind) => calendarVm.beginDrag(uid, sourceKind)
+                    onDragPointer: (uid, x, y, shift) =>
+                        page.routeUndatedPointer(undatedWide, x, y, shift)
+                    onDragFinished: calendarVm.commitDrop()
+                    onDragCanceled: calendarVm.cancelDrag()
+                }
             }
         }
     }
 
     Drawer {
         id: undatedDrawer
-        edge: page.compact ? Qt.BottomEdge : Qt.LeftEdge
+        edge: page.compact ? Qt.BottomEdge : Qt.RightEdge
         width: page.compact ? page.width : Math.min(320, page.width - 40)
         height: page.compact ? Math.min(430, page.height * 0.58) : page.height
-        interactive: visible
+        interactive: false
         background: Rectangle {
             color: Theme.surface
             border.color: Theme.border
@@ -710,7 +848,7 @@ Item {
         interactive: visible
 
         onClosed: {
-            if (!editorDialog.visible && !confirmDeleteDialog.visible)
+            if (!page.wide && !editorDialog.visible && !confirmDeleteDialog.visible)
                 calendarVm.clearSelection()
         }
         background: Rectangle {
@@ -730,7 +868,9 @@ Item {
                          ? calendarVm.taskPresetsFor(page.selTask.uid) : []
             elevationOpacity: 0
             borderWidth: 0
+            onTagsRequested: uid => page.editTags(uid)
             onEditRequested: uid => page.editEvent(uid)
+            onTrackOverdueRequested: (uid, value) => calendarVm.setTrackOverdue(uid, value)
             onToggleRequested: uid => calendarVm.toggleCompleted(uid)
             onDeleteRequested: uid => {
                 inspectorDrawer.close()
@@ -781,7 +921,10 @@ Item {
         objectName: "calendarEditorDialog"
         vm: calendarVm
         onDeleteRequested: uid => confirmDeleteDialog.openFor(uid)
-        onClosed: if (!confirmDeleteDialog.visible) page.restoreFocus()
+        onClosed: {
+            page.resetTime()
+            if (!confirmDeleteDialog.visible) page.restoreFocus()
+        }
     }
 
     ConfirmDialog {
@@ -795,7 +938,7 @@ Item {
     ConfirmDialog {
         id: confirmBulkDeleteDialog
         headerText: "Удалить выбранные задачи?"
-        message: "Будут удалены только выбранные задачи из текущей агенды и панели без даты. Связанные события Google будут удалены при следующей синхронизации."
+        message: "Будут удалены только выбранные задачи из плана дня и списка без даты. Связанные события Google будут удалены при следующей синхронизации."
         onConfirmed: calendarVm.bulkDelete()
         onClosed: page.restoreFocus()
     }

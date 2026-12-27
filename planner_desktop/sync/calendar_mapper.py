@@ -36,6 +36,7 @@ from planner_desktop.domain.task import Task, utc_now
 from planner_desktop.sync.sync_types import CalendarEvent
 
 DEFAULT_EVENT_DURATION_MINUTES = 60
+UNTITLED_EVENT = "(без названия)"
 
 
 def is_syncable(task: Task) -> bool:
@@ -150,7 +151,8 @@ def event_to_new_task(event: CalendarEvent) -> Task:
     """
     if event.is_cancelled:
         raise ValueError("Отменённое событие не мапится в новую задачу.")
-    task = Task(title=event.summary or "(без названия)", notes=event.description)
+    task = Task(title=event.summary or UNTITLED_EVENT, notes=event.description,
+                track_overdue=False)
     _event_times_to_task_fields(event, task)
     _event_link_to_task_fields(event, task)
     task.updated_at = event.updated_at or utc_now()
@@ -167,7 +169,7 @@ def apply_event_to_task(event: CalendarEvent, task: Task) -> Task:
         raise ValueError(
             "Отменённое событие не накатывается как правка — это тумбстоун."
         )
-    task.title = event.summary or task.title
+    task.title = event.summary or (UNTITLED_EVENT if event.is_ordinary_event else task.title)
     task.notes = event.description
     _event_times_to_task_fields(event, task)
     _event_link_to_task_fields(event, task)

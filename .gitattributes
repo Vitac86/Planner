@@ -1,0 +1,2 @@
+# Source ZIPs include the stored blob bytes. Keep literal CRLF in batch files.
+*.bat -text whitespace=cr-at-eol

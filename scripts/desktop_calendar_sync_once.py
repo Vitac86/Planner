@@ -67,10 +67,12 @@ def _build_default_service():
         ensure_desktop_data_dir,
         get_desktop_db_path,
     )
+    from planner_desktop.storage.profile_backup import backup_before_migration
+    from planner_desktop.storage.schema import SCHEMA_VERSION
     from planner_desktop.sync.google_auth import build_real_gateway
     from planner_desktop.usecases.manual_sync_service import ManualSyncService
 
-    ensure_desktop_data_dir()
+    backup_before_migration(ensure_desktop_data_dir(), SCHEMA_VERSION)
     return ManualSyncService.for_db_path(
         get_desktop_db_path(), gateway_provider=build_real_gateway)
 

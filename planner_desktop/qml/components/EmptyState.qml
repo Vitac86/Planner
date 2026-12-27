@@ -29,7 +29,7 @@ ColumnLayout {
         implicitWidth: 52
         implicitHeight: 52
         radius: height / 2
-        color: Theme.surfaceMuted
+        color: Theme.accentSoft
         border.color: Theme.border
         border.width: 1
         Layout.alignment: Qt.AlignHCenter
@@ -39,7 +39,7 @@ ColumnLayout {
             anchors.centerIn: parent
             name: empty.iconName
             size: 24
-            color: Theme.textMuted
+            color: Theme.accent
         }
     }
     Label {
@@ -51,9 +51,10 @@ ColumnLayout {
     }
     Label {
         text: empty.text
-        font.pixelSize: Theme.fontBody
+        font.pixelSize: Theme.fontSubtitle
+        font.weight: Font.DemiBold
         font.family: Theme.fontFamily
-        color: Theme.textMuted
+        color: Theme.textPrimary
         Layout.alignment: Qt.AlignHCenter
     }
     Label {
@@ -62,7 +63,7 @@ ColumnLayout {
         font.pixelSize: Theme.fontCaption
         font.family: Theme.fontFamily
         color: Theme.textMuted
-        opacity: 0.8
+        lineHeight: 1.25
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
         Layout.maximumWidth: 320

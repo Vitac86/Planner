@@ -112,11 +112,17 @@ class CalendarGateway(Protocol):
     про них не знают.
     """
 
+    def get_event(self, event_id: str) -> Optional[CalendarEvent]:
+        """Read an event again after a rejected conditional write."""
+        ...
+
     def insert_event(self, event: CalendarEvent) -> CalendarEvent:
         """Создать событие; возвращает событие с назначенными id/etag."""
         ...
 
-    def patch_event(self, event_id: str, patch: Mapping[str, Any]) -> CalendarEvent:
+    def patch_event(
+        self, event_id: str, patch: Mapping[str, Any], *, expected_etag: Optional[str] = None,
+    ) -> CalendarEvent:
         """Частично обновить событие (имена полей CalendarEvent).
 
         Экземпляр повторяющегося события нельзя слепо патчить по
@@ -125,7 +131,7 @@ class CalendarGateway(Protocol):
         """
         ...
 
-    def delete_event(self, event_id: str) -> None:
+    def delete_event(self, event_id: str, *, expected_etag: Optional[str] = None) -> None:
         """Удалить/отменить событие; уже отсутствующее — не ошибка."""
         ...
 
@@ -135,6 +141,17 @@ class CalendarGateway(Protocol):
         Сюда попадают в том числе правки с телефона (приложение
         Google Calendar): создание, перенос, удаление событий.
         """
+        ...
+
+
+@runtime_checkable
+class DailyMasterGateway(CalendarGateway, Protocol):
+    """Conditional writes for a daily checklist item's published schedule."""
+
+    def write_daily_master(
+        self, event: CalendarEvent, *, expected_etag: Optional[str] = None,
+    ) -> CalendarEvent:
+        """Insert by reserved ID, or patch exactly the version identified by ETag."""
         ...
 
 

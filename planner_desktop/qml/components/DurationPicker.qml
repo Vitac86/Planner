@@ -14,6 +14,7 @@ Flow {
     property var presets: []
     property string durationText: ""
     property bool customVisible: false
+    readonly property bool validCustom: customField.acceptableInput
 
     readonly property int _current: {
         var v = parseInt(durationText, 10)
@@ -31,7 +32,7 @@ Flow {
         durationText = text || ""
         customVisible = durationText.length > 0 && !_isPresetValue
     }
-    function _showCustom() {
+    function focusCustom() {
         customVisible = true
         Qt.callLater(function() {
             customField.forceActiveFocus()
@@ -49,7 +50,7 @@ Flow {
                 && picker._current === modelData.minutes
 
             implicitHeight: 30
-            implicitWidth: chipLabel.implicitWidth + 22
+            implicitWidth: chipLabel.implicitWidth + 16
             radius: Theme.radiusPill
             color: active ? Theme.accentSoft
                  : chipHover.hovered ? Theme.surfaceHover : Theme.surface
@@ -106,7 +107,7 @@ Flow {
         readonly property bool active: picker.customVisible
 
         implicitHeight: 30
-        implicitWidth: customLabel.implicitWidth + 22
+        implicitWidth: customLabel.implicitWidth + 16
         radius: Theme.radiusPill
         color: active ? Theme.accentSoft
              : customHover.hovered ? Theme.surfaceHover : Theme.surface
@@ -124,11 +125,11 @@ Flow {
         }
         HoverHandler { id: customHover; cursorShape: Qt.PointingHandCursor }
         TapHandler {
-            onTapped: picker._showCustom()
+            onTapped: picker.focusCustom()
         }
         activeFocusOnTab: picker.enabled
-        Keys.onReturnPressed: picker._showCustom()
-        Keys.onSpacePressed: picker._showCustom()
+        Keys.onReturnPressed: picker.focusCustom()
+        Keys.onSpacePressed: picker.focusCustom()
         Accessible.role: Accessible.RadioButton
         Accessible.name: "Другая длительность"
         Accessible.checked: customChip.active

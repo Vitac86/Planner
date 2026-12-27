@@ -22,7 +22,7 @@ busy-защита, тосты) — в базе TaskActionsViewModel; здесь 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Callable, Dict, List
 
 from PySide6.QtCore import Property, Signal, Slot
@@ -41,7 +41,7 @@ from planner_desktop.repositories.fake_task_repository import FakeTaskRepository
 from planner_desktop.usecases.daily_task_service import DailyTaskService
 from planner_desktop.usecases.task_service import DesktopTaskService
 from planner_desktop.viewmodels.task_actions import TaskActionsViewModel
-from planner_desktop.viewmodels.task_rows import task_to_row
+from planner_desktop.viewmodels.day_plan import DayPlan, FILTERS, GROUPS
 
 _MONTHS_GENITIVE = [
     "января", "февраля", "марта", "апреля", "мая", "июня",
@@ -62,7 +62,9 @@ def _header_date_text(day: date) -> str:
 
 class TodayViewModel(TaskActionsViewModel):
     tasksChanged = Signal()
+    agendaChanged = Signal()
     dailyChanged = Signal()
+    progressChanged = Signal()
     dailyMutated = Signal()
     errorChanged = Signal()
 
@@ -87,13 +89,83 @@ class TodayViewModel(TaskActionsViewModel):
         self._daily = daily_service or DailyTaskService(InMemoryDailyTaskRepository())
         self._default_duration = default_duration_provider or (lambda: 60)
         self._error = ""
+        self._mode = "all"
+        self._priority_first = False
+        self._collapsed = {"tomorrow"}
+        self._overdue_touched = False
+        self.dailyChanged.connect(self.progressChanged.emit)
+        self.tasksChanged.connect(self.progressChanged.emit)
         self._ensure_today(notify=False)
+        self._reload_plan()
+
+    def _reload_plan(self) -> None:
+        day = self._now().date()
+        candidates = getattr(self._repository, "agenda_candidates", None)
+        tasks = candidates(day) if candidates else self._repository.list_all()
+        self._plan = DayPlan(tasks, day, self._service.pending_task_uids())
+        # An initial Calendar import can contain years of old meetings.
+        if not self._overdue_touched:
+            if len(self._plan.groups["overdue"]) > 3:
+                self._collapsed.add("overdue")
+            else:
+                self._collapsed.discard("overdue")
+        self._build_sections()
+
+    def _build_sections(self) -> None:
+        self._sections = self._plan.sections(self._mode, self._priority_first, self._collapsed)
+        self._visible_ids = [row["uid"] for section in self._sections for row in section["rows"]]
+
+    def _refresh_agenda(self) -> None:
+        self._build_sections()
+        self._prune_selection()
+        self.agendaChanged.emit()
+
+    @Property("QVariantList", notify=agendaChanged)
+    def agenda(self) -> list[dict]:
+        return self._sections
+
+    @Property(str, notify=agendaChanged)
+    def agendaFilter(self) -> str:
+        return self._mode
+
+    @Slot(str)
+    def setAgendaFilter(self, mode: str) -> None:
+        if mode in FILTERS and self._mode != mode:
+            self._mode = mode
+            self._refresh_agenda()
+
+    @Property(bool, notify=agendaChanged)
+    def priorityFirst(self) -> bool:
+        return self._priority_first
+
+    @Slot(bool)
+    def setPriorityFirst(self, value: bool) -> None:
+        if self._priority_first != value:
+            self._priority_first = value
+            self._refresh_agenda()
+
+    @Slot(str)
+    def toggleSection(self, key: str) -> None:
+        if key in GROUPS:
+            if key == "overdue":
+                self._overdue_touched = True
+            self._collapsed.symmetric_difference_update({key})
+            self._refresh_agenda()
+
+    def _prune_selection(self) -> None:
+        super()._prune_selection()
+        # Don't leave Delete or the inspector targeting a hidden row.
+        if self._selected_uid and self._selected_uid not in self._visible_ids:
+            self._selected_uid = next(iter(self._selection.selected), "")
+            self.selectedTaskChanged.emit()
 
     def _emit_data_changed(self) -> None:
+        self._reload_plan()
         self.tasksChanged.emit()
+        self.agendaChanged.emit()
 
     def _ensure_today(self, *, notify: bool = True) -> None:
-        """Материализовать сегодняшние экземпляры серий перед показом.
+        """Материализовать экземпляры на сегодня и завтра перед показом.
 
         Идемпотентно и локально (см. usecases/occurrence_materializer.py);
         mutated эмитится только при реальном создании строк, поэтому петли
@@ -102,7 +174,7 @@ class TodayViewModel(TaskActionsViewModel):
         if materializer is None:
             return
         today = self._now().date()
-        result = materializer.ensure_range(today, today)
+        result = materializer.ensure_range(today, today + timedelta(days=1))
         if notify and result.created:
             self.tasksMutated.emit()
 
@@ -113,10 +185,7 @@ class TodayViewModel(TaskActionsViewModel):
         self.refreshDaily()
 
     def _visible_task_uids(self) -> List[str]:
-        return list(dict.fromkeys(
-            [task.uid for task in self._repository.list_today(self._now().date())]
-            + [task.uid for task in self._repository.list_undated()]
-        ))
+        return self._visible_ids
 
     # ---- свойства для QML -------------------------------------------------
 
@@ -126,16 +195,21 @@ class TodayViewModel(TaskActionsViewModel):
 
     @Property("QVariantList", notify=tasksChanged)
     def todayTasks(self) -> List[Dict[str, Any]]:
-        pending = self._service.pending_task_uids()
-        return [
-            task_to_row(t, pending)
-            for t in self._repository.list_today(self._now().date())
-        ]
+        return self._plan.rows("today")
 
     @Property("QVariantList", notify=tasksChanged)
     def undatedTasks(self) -> List[Dict[str, Any]]:
-        pending = self._service.pending_task_uids()
-        return [task_to_row(t, pending) for t in self._repository.list_undated()]
+        return self._plan.rows("undated")
+
+    @Property(str, notify=tasksChanged)
+    def todayIso(self) -> str:
+        return self._plan.day.isoformat()
+
+    @Slot(str, result="QVariantMap")
+    def previewQuick(self, text: str) -> dict:
+        parsed = parse_natural(text, today=self._now().date())
+        return {"title": parsed.title, "date": parsed.date_text,
+                "time": parsed.time_text, "allDay": parsed.is_all_day}
 
     @Property("QVariantList", notify=dailyChanged)
     def dailyTasks(self) -> List[Dict[str, Any]]:
@@ -163,19 +237,26 @@ class TodayViewModel(TaskActionsViewModel):
 
     # ---- статистика шапки ---------------------------------------------------
 
+    @Property("QVariantMap", notify=progressChanged)
+    def dayProgress(self) -> Dict[str, int]:
+        # Calendar overlays are views of this same checklist, never extra tasks.
+        checklist = self._daily.occurrences_for(self._now().date())
+        done = self.completedTodayCount + sum(occ.done for occ in checklist)
+        total = self.todayCount + len(checklist)
+        percent = (200 * done + total) // (2 * total) if total else 0
+        return {"done": done, "total": total, "percent": percent, "left": total - done}
+
     @Property(int, notify=tasksChanged)
     def todayCount(self) -> int:
-        return len(self._repository.list_today(self._now().date()))
+        return len(self._plan.groups["today"])
 
     @Property(int, notify=tasksChanged)
     def undatedCount(self) -> int:
-        return len(self._repository.list_undated())
+        return len(self._plan.groups["undated"])
 
     @Property(int, notify=tasksChanged)
     def completedTodayCount(self) -> int:
-        return sum(
-            1 for t in self._repository.list_today(self._now().date()) if t.completed
-        )
+        return self._plan.completed
 
     @Property(int, notify=tasksChanged)
     def pendingSyncCount(self) -> int:
@@ -209,18 +290,20 @@ class TodayViewModel(TaskActionsViewModel):
         ))
 
     @Slot(str, int, result=bool)
-    def addQuick(self, text: str, priority: int) -> bool:
+    @Slot(str, int, "QVariantList", result=bool)
+    def addQuick(self, text: str, priority: int, tag_ids=()) -> bool:
         """Компактный Quick Add с лёгким разбором ввода: «Отчет 15:00»,
         «Позвонить Ивану завтра». Разбор консервативный (см. quick_parse),
         приоритет приходит из компактной строки."""
         parsed = parse_natural(text, today=self._now().date())
-        return self._create_from_command(parsed.to_command(), priority=priority)
+        return self._create_from_command(parsed.to_command(), priority=priority, tag_ids=tag_ids)
 
     @Slot(str, str, int, bool, bool, str, str, str, result=bool)
+    @Slot(str, str, int, bool, bool, str, str, str, "QVariantList", result=bool)
     def addTaskDetailed(self, title: str, notes: str, priority: int,
                         add_to_calendar: bool, is_all_day: bool,
                         date_text: str, time_text: str,
-                        duration_text: str) -> bool:
+                        duration_text: str, tag_ids=()) -> bool:
         """Развёрнутый Quick Add: явные поля расписания + приоритет."""
         return self._create_from_command(
             QuickAddCommand(
@@ -232,12 +315,12 @@ class TodayViewModel(TaskActionsViewModel):
                 time_text=time_text,
                 duration_text=duration_text,
             ),
-            priority=priority,
+            priority=priority, tag_ids=tag_ids,
         )
 
     def _create_from_command(self, command: QuickAddCommand,
-                             priority: int | None = None) -> bool:
-        dedupe_key = f"{command!r}\x1f{priority!r}"
+                             priority: int | None = None, tag_ids=()) -> bool:
+        dedupe_key = f"{command!r}\x1f{priority!r}\x1f{tuple(tag_ids)!r}"
         if not self._begin("quickAdd", dedupe_key, dedupe=True):
             return False
         try:
@@ -253,7 +336,15 @@ class TodayViewModel(TaskActionsViewModel):
                 return False
             if priority is not None:
                 result.task.priority = normalize_priority(priority)
+            if tag_ids:
+                tags = self._service.tag_service
+                if tags is None:
+                    raise ValueError("Сервис тегов недоступен.")
+                # The SQLite adapter writes the task and its links in one transaction.
+                result.task.tags = tuple(t.name for t in tags.resolve_tag_ids(tag_ids))
             self._service.create_task(result.task)
+            if tag_ids and isinstance(self._repository, FakeTaskRepository):
+                tags.set_task_tags(result.task.uid, tag_ids)
         except Exception as exc:  # в том числе repository/Calendar queue
             message = f"Не удалось добавить задачу: {exc}"
             self._set_error(message)

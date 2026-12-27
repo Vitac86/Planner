@@ -93,9 +93,17 @@ class HistoryViewModel(TaskActionsViewModel):
             service.repository, daily_service.repository
         )
         self._range_days = RANGE_7_DAYS
+        self._history_cache = None
 
     def _emit_data_changed(self) -> None:
+        self._history_cache = None
         self.historyChanged.emit()
+
+    def _prune_selection(self) -> None:
+        super()._prune_selection()
+        if self._selected_uid and self._selected_uid not in self._selection.visible:
+            self._selected_uid = next(iter(self._selection.selected), "")
+            self.selectedTaskChanged.emit()
 
     def _visible_task_uids(self) -> List[str]:
         return [
@@ -112,9 +120,11 @@ class HistoryViewModel(TaskActionsViewModel):
         return self._range_days
 
     def _groups(self) -> List:
-        return self._history.groups(
-            range_days=self._range_days, today=self._now().date()
-        )
+        today = self._now().date()
+        if self._history_cache is None or self._history_cache[0] != today:
+            self._history_cache = (today, self._history.groups(
+                range_days=self._range_days, today=today))
+        return self._history_cache[1]
 
     @Property("QVariantList", notify=historyChanged)
     def groups(self) -> List[Dict[str, Any]]:
@@ -124,11 +134,10 @@ class HistoryViewModel(TaskActionsViewModel):
             rows = []
             for entry in group.entries:
                 row = _entry_to_row(entry)
-                task = None if entry.is_daily else self._service.get_task(entry.uid)
-                row["tags"] = list(task.tags[:3]) if task is not None else []
-                row["tagOverflow"] = max(0, len(task.tags) - 3) if task is not None else 0
+                row["tags"] = list(entry.tags[:3])
+                row["tagOverflow"] = max(0, len(entry.tags) - 3)
                 occurrence = (
-                    self.editorDataFor(task.uid) if task is not None else {}
+                    self.editorDataFor(entry.uid) if entry.is_series else {}
                 )
                 row["occurrenceSyncStatus"] = occurrence.get(
                     "occurrenceSyncStatus", ""
@@ -162,6 +171,7 @@ class HistoryViewModel(TaskActionsViewModel):
             return
         if days != self._range_days:
             self._range_days = days
+            self._history_cache = None
             self.rangeChanged.emit()
             self.historyChanged.emit()
             self._prune_selection()

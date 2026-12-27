@@ -5,7 +5,7 @@
 
 - разовые задачи с отметкой ``completed`` (дата — ``Task.completed_at``, для
   задач, выполненных до миграции, — приблизительно ``updated_at``);
-- отметки выполнения ежедневных задач по конкретным датам
+- отметки выполнения регулярных задач по конкретным датам
   (``desktop_daily_completions``).
 
 Полностью локально: ни сети, ни Google, ни Calendar-очереди. Чистый Python,
@@ -58,7 +58,7 @@ def _task_time_label(task: Task) -> str:
 
 @dataclass
 class HistoryEntry:
-    """Одна строка журнала — разовая задача или отметка ежедневной задачи."""
+    """Одна строка журнала — разовая задача или отметка регулярной задачи."""
 
     kind: str            # "task" | "daily"
     uid: str
@@ -75,6 +75,7 @@ class HistoryEntry:
     #: История НИКОГДА не порождает будущие экземпляры: журнал строится
     #: только из уже существующих выполненных строк.
     is_series: bool = False
+    tags: tuple[str, ...] = ()
 
 
 @dataclass
@@ -104,7 +105,8 @@ class HistoryService:
 
     def _task_entries(self, since: Optional[date]) -> List[HistoryEntry]:
         entries: List[HistoryEntry] = []
-        for task in self._tasks.list_all():
+        candidates = getattr(self._tasks, "completed_candidates", None)
+        for task in (candidates(since) if candidates else self._tasks.list_all()):
             if not task.completed or task.is_deleted:
                 continue
             stamp = task.completed_at or task.updated_at
@@ -124,16 +126,25 @@ class HistoryService:
                 is_daily=False,
                 can_reopen=True,
                 is_series=task.series_uid is not None,
+                tags=task.tags,
             ))
         return entries
 
     def _daily_entries(self, since: Optional[date]) -> List[HistoryEntry]:
         entries: List[HistoryEntry] = []
+        overrides = {}
+        exceptions_for = getattr(self._daily, "exceptions_for", None)
         for completion in self._daily.all_completions(since=since):
             daily = self._daily.get_by_uid(completion.daily_uid)
-            title = daily.title if daily is not None else "Ежедневная задача"
+            title = daily.title if daily is not None else "Регулярная задача"
             notes = daily.notes if daily is not None else ""
             time_label = daily.preferred_time if daily is not None else ""
+            if exceptions_for is not None:
+                if completion.done_date not in overrides:
+                    overrides[completion.done_date] = exceptions_for(completion.done_date)
+                override = overrides[completion.done_date].get(completion.daily_uid)
+                if override:
+                    title, time_label = override["title"], override["preferred_time"]
             entries.append(HistoryEntry(
                 kind="daily",
                 uid=completion.daily_uid,

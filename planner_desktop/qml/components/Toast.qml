@@ -10,6 +10,8 @@ import "../theme"
 // showError(text) — ошибка, держится дольше и окрашена в danger.
 Item {
     id: toast
+    objectName: "appToast"
+    property string pendingAction: ""
 
     property string message: ""
     property string iconName: "check"
@@ -19,7 +21,8 @@ Item {
     signal actionTriggered()
 
     function show(text) {
-        actionText = ""
+        actionText = pendingAction
+        pendingAction = ""
         message = text
         bubbleColor = Theme.scrim
         if (text.indexOf("далена") >= 0 || text.indexOf("далён") >= 0) {
@@ -27,11 +30,12 @@ Item {
         } else {
             iconName = "check"; iconColor = "#7CE6A6"
         }
-        toastTimer.interval = 2200
+        toastTimer.interval = actionText ? 6500 : 2200
         toastTimer.restart()
     }
 
     function showError(text) {
+        pendingAction = ""
         actionText = ""
         message = text
         bubbleColor = "#7A2E33"
@@ -41,11 +45,13 @@ Item {
         toastTimer.restart()
     }
 
-    function showAction(text, action) {
-        show(text)
-        actionText = action
-        toastTimer.interval = 6500
-        toastTimer.restart()
+    // History is recorded immediately before the task success message.
+    // Keep that message when present, with the history label as a fallback.
+    function queueAction(fallback, action) {
+        pendingAction = action
+        Qt.callLater(function() {
+            if (pendingAction) show(fallback)
+        })
     }
 
     anchors.bottomMargin: toastTimer.running ? 30 : 18
@@ -65,7 +71,7 @@ Item {
         implicitHeight: Math.max(40, toastRow.implicitHeight + 8)
         implicitWidth: toastRow.implicitWidth + 34
 
-        layer.enabled: true
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.shadowColor
@@ -88,6 +94,7 @@ Item {
             }
             Label {
                 text: toast.message
+                textFormat: Text.PlainText
                 color: "#FFFFFF"
                 font.pixelSize: 13
                 font.family: Theme.fontFamily
@@ -98,12 +105,11 @@ Item {
                     (toast.parent ? toast.parent.width : 680)
                     - (toast.actionText.length > 0 ? 200 : 80)))
             }
-            Button {
+            AppButton {
                 visible: toast.actionText.length > 0
                 text: toast.actionText
-                flat: true
-                palette.buttonText: "#FFFFFF"
-                font.bold: true
+                variant: "secondary"
+                leftPadding: 12
                 Accessible.name: toast.actionText
                 onClicked: {
                     toastTimer.stop()

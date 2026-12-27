@@ -9,7 +9,8 @@ Popup {
     id: search
     objectName: "globalSearchOverlay"
     property var vm: null
-    readonly property bool blocksWindow: visible || editorDialog.visible
+    readonly property bool blocksWindow: visible || childDialogOpen
+    readonly property bool childDialogOpen: editorDialog.visible
                                         || deleteDialog.visible
                                         || bulkDeleteDialog.visible
 
@@ -23,7 +24,22 @@ Popup {
     closePolicy: Popup.NoAutoClose
     visible: vm ? vm.isOpen : false
 
-    readonly property bool compact: width < 700
+    readonly property bool compact: width < 780
+    readonly property bool acceptsKeys: visible && !childDialogOpen && !filters.popupOpen
+    readonly property var selectedIds: vm ? vm.selectedUids : []
+    readonly property var matches: vm && visible ? vm.results : []
+
+    function commitQuery() {
+        debounce.stop()
+        search.vm.setQuery(searchField.text)
+    }
+    function move(delta) {
+        commitQuery()
+        search.vm.moveResultSelection(delta)
+        var index = matches.findIndex(row => row.uid === search.vm.selectedUid)
+        if (index >= 0) resultList.positionViewAtIndex(index, ListView.Contain)
+        resultList.forceActiveFocus()
+    }
 
     Overlay.modal: Rectangle { color: Qt.rgba(0.09, 0.10, 0.16, 0.48) }
     background: Rectangle {
@@ -31,7 +47,7 @@ Popup {
         color: Theme.surface
         border.color: Theme.border
         border.width: 1
-        layer.enabled: true
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.shadowColor
@@ -62,7 +78,10 @@ Popup {
         }
     }
 
-    onVisibleChanged: if (visible) focusSearch()
+    onVisibleChanged: {
+        if (visible) focusSearch()
+        else debounce.stop()
+    }
 
     Connections {
         target: search.vm
@@ -85,15 +104,14 @@ Popup {
                 Accessible.name: "Глобальный поиск задач"
                 text: search.vm ? search.vm.query : ""
                 onTextEdited: debounce.restart()
-                onAccepted: search.vm.openSelectedResult()
-                Keys.onDownPressed: {
-                    search.vm.moveResultSelection(1)
-                    resultList.forceActiveFocus()
+                onAccepted: {
+                    search.commitQuery()
+                    if (search.vm.selectedCount !== 1 && search.matches.length)
+                        search.vm.selectTask(search.matches[0].uid)
+                    search.vm.openSelectedResult()
                 }
-                Keys.onUpPressed: {
-                    search.vm.moveResultSelection(-1)
-                    resultList.forceActiveFocus()
-                }
+                Keys.onDownPressed: search.move(1)
+                Keys.onUpPressed: search.move(-1)
             }
             Timer {
                 id: debounce
@@ -110,6 +128,7 @@ Popup {
         }
 
         SearchFilterBar {
+            id: filters
             Layout.fillWidth: true
             vm: search.vm
             compact: search.compact
@@ -145,7 +164,7 @@ Popup {
             Item { Layout.fillWidth: true }
             AppButton {
                 visible: search.vm.resultCount > 0
-                text: search.compact ? "Все" : "Выбрать всё"
+                text: "Выбрать всё"
                 variant: "ghost"
                 Accessible.name: "Выбрать все видимые результаты"
                 onClicked: search.vm.selectAllVisible()
@@ -161,71 +180,74 @@ Popup {
             onDeleteRequested: bulkDeleteDialog.openFor("bulk")
         }
 
-        // ---- определения локальных серий (отдельная группа, Phase 3.2A) ----
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Theme.spacingXs
-            visible: search.vm && search.vm.seriesResultCount > 0
-
-            RowLayout {
+        // Definitions scroll with occurrences so a long series list
+        // cannot push the task results beyond the bottom of the popup.
+        Component {
+            id: seriesList
+            ColumnLayout {
+                width: resultList.width
                 spacing: Theme.spacingXs
-                AppIcon { name: "repeat"; size: 13; color: Theme.accent }
-                Label {
-                    text: "Локальные серии (" + search.vm.seriesResultCount + ")"
-                    font.pixelSize: Theme.fontCaption
-                    font.family: Theme.fontFamily
-                    font.weight: Font.DemiBold
-                    color: Theme.textSecondary
+
+                RowLayout {
+                    spacing: Theme.spacingXs
+                    AppIcon { name: "repeat"; size: 13; color: Theme.accent }
+                    Label {
+                        text: "Локальные серии (" + search.vm.seriesResultCount + ")"
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontFamily
+                        font.weight: Font.DemiBold
+                        color: Theme.textSecondary
+                    }
                 }
-            }
-            Repeater {
-                model: search.vm ? search.vm.seriesResults : []
-                delegate: Rectangle {
-                    id: seriesRow
-                    required property var modelData
-                    Layout.fillWidth: true
-                    implicitHeight: 44
-                    radius: Theme.radiusSmall
-                    color: Theme.surface
-                    border.color: Theme.border
-                    border.width: 1
-                    Accessible.role: Accessible.ListItem
-                    Accessible.name: "Локальная серия: " + modelData.title
-                        + ", " + modelData.summary
+                Repeater {
+                    model: search.vm ? search.vm.seriesResults : []
+                    delegate: Rectangle {
+                        id: seriesRow
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: 44
+                        radius: Theme.radiusSmall
+                        color: Theme.surface
+                        border.color: Theme.border
+                        border.width: 1
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: "Локальная серия: " + modelData.title
+                            + ", " + modelData.summary
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spacingMd
-                        anchors.rightMargin: Theme.spacingMd
-                        spacing: Theme.spacingSm
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spacingMd
+                            anchors.rightMargin: Theme.spacingMd
+                            spacing: Theme.spacingSm
 
-                        AppIcon { name: "repeat"; size: 14; color: Theme.accent }
-                        ColumnLayout {
-                            spacing: 0
-                            Layout.fillWidth: true
-                            Label {
-                                text: seriesRow.modelData.title
-                                font.pixelSize: Theme.fontBody
-                                font.family: Theme.fontFamily
-                                font.weight: Font.Medium
-                                color: Theme.textPrimary
-                                elide: Text.ElideRight
+                            AppIcon { name: "repeat"; size: 14; color: Theme.accent }
+                            ColumnLayout {
+                                spacing: 0
                                 Layout.fillWidth: true
+                                Label {
+                                    text: seriesRow.modelData.title
+                                    font.pixelSize: Theme.fontBody
+                                    font.family: Theme.fontFamily
+                                    font.weight: Font.Medium
+                                    color: Theme.textPrimary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Label {
+                                    text: seriesRow.modelData.summary
+                                    font.pixelSize: Theme.fontCaption - 1
+                                    font.family: Theme.fontFamily
+                                    color: Theme.textMuted
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
                             }
-                            Label {
-                                text: seriesRow.modelData.summary
-                                font.pixelSize: Theme.fontCaption - 1
-                                font.family: Theme.fontFamily
-                                color: Theme.textMuted
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
+                            Badge {
+                                text: seriesRow.modelData.active
+                                      ? "Локальная серия" : "Остановлена"
+                                fg: Theme.accent
+                                bg: Theme.accentSoft
                             }
-                        }
-                        Badge {
-                            text: seriesRow.modelData.active
-                                  ? "Локальная серия" : "Остановлена"
-                            fg: Theme.accent
-                            bg: Theme.accentSoft
                         }
                     }
                 }
@@ -235,7 +257,7 @@ Popup {
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 180
+            Layout.minimumHeight: 76
 
             ListView {
                 id: resultList
@@ -243,8 +265,9 @@ Popup {
                 anchors.fill: parent
                 clip: true
                 spacing: Theme.spacingSm
-                model: search.vm ? search.vm.results : []
-                visible: count > 0
+                model: search.matches
+                header: search.visible && search.vm.seriesResultCount > 0 ? seriesList : null
+                visible: count > 0 || header !== null
                 activeFocusOnTab: true
                 Accessible.role: Accessible.List
                 Accessible.name: "Результаты глобального поиска"
@@ -254,11 +277,15 @@ Popup {
                     required property var modelData
                     width: resultList.width
                     task: modelData
-                    selected: search.vm.isTaskSelected(modelData.uid)
+                    selected: search.selectedIds.indexOf(modelData.uid) >= 0
+                    multiSelection: search.selectedIds.length > 1
+                    onBulkDeleteRequested: bulkDeleteDialog.openFor("bulk")
                     actionsEnabled: !search.vm.busy
                     onSelectionRequested: (uid, ctrl, shift) =>
                         search.vm.selectTaskWithModifiers(uid, ctrl, shift)
+                    objectName: "searchCard_" + modelData.uid
                     onOpenRequested: uid => editorDialog.openForEdit(uid)
+                    onTagsRequested: uid => editorDialog.openForTags(uid)
                     onToggleRequested: uid => search.vm.toggleCompleted(uid)
                     onDeleteRequested: uid => deleteDialog.openFor(uid)
                     onDuplicateRequested: uid => search.vm.duplicateTask(uid)
@@ -269,7 +296,7 @@ Popup {
             EmptyState {
                 anchors.centerIn: parent
                 width: parent.width - 2 * Theme.spacingLg
-                visible: search.vm && search.vm.resultCount === 0
+                visible: !resultList.visible
                 iconName: "search"
                 text: search.vm && search.vm.emptyQueryAndFilters
                       ? "Начните вводить запрос"
@@ -283,23 +310,23 @@ Popup {
 
     Shortcut {
         sequence: "Esc"
-        enabled: search.visible
+        enabled: search.acceptsKeys
         onActivated: search.escapeStep()
     }
     Shortcut {
         sequence: "Ctrl+A"
-        enabled: search.visible && resultList.activeFocus
+        enabled: search.acceptsKeys && resultList.activeFocus
         onActivated: search.vm.selectAllVisible()
     }
     Shortcut {
         sequence: "Ctrl+D"
-        enabled: search.visible && !searchField.activeFocus
+        enabled: search.acceptsKeys && !searchField.activeFocus
                  && search.vm.selectedCount === 1
         onActivated: search.vm.duplicateTask(search.vm.selectedUids[0])
     }
     Shortcut {
         sequence: "Delete"
-        enabled: search.visible && resultList.activeFocus && search.vm.selectedCount > 0
+        enabled: search.acceptsKeys && resultList.activeFocus && search.vm.selectedCount > 0
         onActivated: {
             if (search.vm.selectedCount > 1) bulkDeleteDialog.openFor("bulk")
             else deleteDialog.openFor(search.vm.selectedUids[0])
@@ -307,17 +334,17 @@ Popup {
     }
     Shortcut {
         sequence: "Up"
-        enabled: search.visible && resultList.activeFocus
-        onActivated: search.vm.moveResultSelection(-1)
+        enabled: search.acceptsKeys && resultList.activeFocus
+        onActivated: search.move(-1)
     }
     Shortcut {
         sequence: "Down"
-        enabled: search.visible && resultList.activeFocus
-        onActivated: search.vm.moveResultSelection(1)
+        enabled: search.acceptsKeys && resultList.activeFocus
+        onActivated: search.move(1)
     }
     Shortcut {
         sequence: "Return"
-        enabled: search.visible && resultList.activeFocus
+        enabled: search.acceptsKeys && resultList.activeFocus
         onActivated: search.vm.openSelectedResult()
     }
 
@@ -330,7 +357,7 @@ Popup {
     ConfirmDialog {
         id: deleteDialog
         headerText: "Удалить задачу?"
-        message: "Задача будет помечена удалённой; Calendar-операция будет поставлена безопасно."
+        message: "Связанное событие в Google Calendar также удалится при синхронизации."
         onConfirmed: uid => search.vm.deleteTask(uid)
     }
     ConfirmDialog {

@@ -75,6 +75,13 @@ def test_create_series_materializes_today_and_exposes_editor_identity():
     assert data["rule"]["frequency"] == "daily"
 
 
+def test_series_rejects_incomplete_minutes_before_creating_occurrences():
+    vm, _service, recurrence, _templates, tasks = make_vm()
+    assert not vm.saveEditorAsSeries(payload(timeText="9:3"))
+    assert recurrence.list_series() == []
+    assert tasks.list_all() == []
+
+
 def test_scoped_occurrence_edit_and_split_route_through_viewmodel():
     vm, _service, recurrence, _templates, tasks = make_vm()
     assert vm.saveEditorAsSeries(payload())

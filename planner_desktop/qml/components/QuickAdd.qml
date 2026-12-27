@@ -15,6 +15,31 @@ Panel {
     id: quickAdd
 
     property bool expanded: false
+    readonly property bool popupOpen: tags.pickerOpen || priorityMenu.visible || dateField.pickerOpen || timeField.pickerOpen
+    readonly property var preview: todayVm.todayIso && !expanded && !hasDetails
+                                   ? todayVm.previewQuick(titleField.text) : ({})
+    readonly property string whenText: {
+        var date = calendarCheck.checked ? dateField.dateText : preview.date
+        if (!date) return "Без даты"
+        var time = calendarCheck.checked ? (allDayCheck.checked ? "" : timeField.timeText) : preview.time
+        var day = date === todayVm.todayIso ? "Сегодня" :
+                  (typeof uiVm !== "undefined" ? uiVm.humanDate(date) : date)
+        return day + " · " + (time || (calendarCheck.checked && !allDayCheck.checked
+                                      ? "Укажите время" : "Весь день"))
+    }
+
+    function toggleDetails() {
+        if (!expanded && preview.date) {
+            var parsed = preview
+            titleField.text = parsed.title
+            calendarCheck.checked = true
+            dateField.dateText = parsed.date
+            allDayCheck.checked = parsed.allDay
+            timeField.timeText = parsed.time
+        }
+        expanded = !expanded
+    }
+
     property int priority: 0
     readonly property bool hasDetails: notesField.text.length > 0 || calendarCheck.checked
     // Компактная раскладка окна: кнопки без подписей, чтобы строка не ломалась.
@@ -46,7 +71,8 @@ Panel {
         if (draftStore) draftStore.flush()
     }
 
-    implicitHeight: layout.implicitHeight + 2 * Theme.spacingLg
+    implicitHeight: layout.implicitHeight + 2 * Theme.spacingMd
+    borderColor: titleField.activeFocus ? Theme.accent : Theme.borderStrong
 
     function focusInput() {
         titleField.forceActiveFocus()
@@ -54,15 +80,18 @@ Panel {
     }
 
     function clearForm() {
+        todayVm.clearError()
         _draftHydrating = true
         titleField.text = ""
         notesField.text = ""
+        tags.reset([])
         dateField.dateText = ""
         timeField.timeText = ""
         durationPicker.reset(preferences ? String(preferences.defaultDurationMinutes) : "")
         calendarCheck.checked = false
         allDayCheck.checked = false
         quickAdd.priority = 0
+        expanded = false
         _draftHydrating = false
         _draftTouched = false
         _durationCustomized = false
@@ -74,11 +103,11 @@ Panel {
         if (!_draftReady || _draftHydrating || !draftStore) return
         if (!_draftTouched && !draftRestored && titleField.text.length === 0
                 && notesField.text.length === 0 && priority === 0
-                && !calendarCheck.checked) return
+                && !calendarCheck.checked && !tags.selectedIds.length) return
         _draftTouched = true
         draftStore.saveDraft("quick-add", "", {
             title: titleField.text, notes: notesField.text,
-            priority: priority, expanded: expanded,
+            priority: priority, expanded: expanded, tagIds: tags.selectedIds,
             calendarChecked: calendarCheck.checked, allDay: allDayCheck.checked,
             dateText: dateField.dateText, timeText: timeField.timeText,
             durationText: durationPicker.durationText
@@ -93,6 +122,7 @@ Panel {
             titleField.text = data.title || ""
             notesField.text = data.notes || ""
             priority = data.priority || 0
+            tags.reset(data.tagIds || [])
             expanded = !!data.expanded
             calendarCheck.checked = !!data.calendarChecked
             allDayCheck.checked = !!data.allDay
@@ -108,6 +138,10 @@ Panel {
     function submit() {
         if (todayVm.busy)
             return
+        if (!tags.finishInput()) {
+            expanded = true
+            return
+        }
         var ok
         // Collapsing the controls only hides them; it must not discard notes
         // or an explicitly selected schedule when the task is submitted.
@@ -116,18 +150,22 @@ Panel {
                 titleField.text, notesField.text, quickAdd.priority,
                 calendarCheck.checked, allDayCheck.checked,
                 dateField.dateText, timeField.timeText,
-                allDayCheck.checked ? "" : durationPicker.durationText)
+                allDayCheck.checked ? "" : durationPicker.durationText, tags.selectedIds)
         } else {
-            ok = todayVm.addQuick(titleField.text, quickAdd.priority)
+            ok = todayVm.addQuick(titleField.text, quickAdd.priority, tags.selectedIds)
         }
         if (ok) {
             clearForm()
             titleField.forceActiveFocus()
+        } else if (calendarCheck.checked && !allDayCheck.checked && !timeField.validTime) {
+            // Keep the draft, including the incomplete minutes, ready to fix.
+            quickAdd.expanded = true
+            timeField.focusInput()
         }
     }
 
     // Меню выбора приоритета — держит компактную строку лёгкой.
-    Menu {
+    AppMenu {
         id: priorityMenu
         MenuItem { text: "Без приоритета"; onTriggered: quickAdd.priority = 0 }
         MenuItem { text: "Низкий";        onTriggered: quickAdd.priority = 1 }
@@ -138,7 +176,7 @@ Panel {
     ColumnLayout {
         id: layout
         anchors.fill: parent
-        anchors.margins: Theme.spacingLg
+        anchors.margins: Theme.spacingMd
         spacing: Theme.spacingMd
 
         // ---- компактная строка ----
@@ -146,112 +184,88 @@ Panel {
             spacing: Theme.spacingSm
             Layout.fillWidth: true
 
-            Rectangle {
-                Layout.alignment: Qt.AlignVCenter
-                implicitWidth: 34
-                implicitHeight: 34
-                radius: Theme.radiusSmall
-                color: Theme.accentSoft
-                AppIcon {
-                    anchors.centerIn: parent
-                    name: "plus"
-                    color: Theme.accent
-                    size: 20
-                }
-            }
-
             AppTextField {
                 id: titleField
                 objectName: "quickAddTitle"
-                placeholderText: quickAdd.compact
-                    ? "Новая задача…"
-                    : "Новая задача…  напр. «Отчёт завтра 15:00»"
+                Accessible.name: "Быстрое добавление задачи"
+                placeholderText: width > 296 ? "Например, «Отчёт завтра в 15:00»" : "Новая задача…"
+                background: Item {}
+                leftPadding: 4
+                rightPadding: 0
+                font.pixelSize: Theme.fontSubtitle
+                Layout.minimumWidth: 90
                 Layout.fillWidth: true
                 onAccepted: quickAdd.submit()
                 Keys.onEscapePressed: {
-                    quickAdd.expanded = false
+                    if (quickAdd.expanded) quickAdd.expanded = false
+                    else quickAdd.forceActiveFocus()
                 }
-                onTextChanged: quickAdd.persistDraft()
-            }
-
-            // компактный выбор приоритета
-            Rectangle {
-                id: prioChip
-                Layout.alignment: Qt.AlignVCenter
-                implicitHeight: 34
-                implicitWidth: prioRow.implicitWidth + 20
-                radius: Theme.radiusSmall
-                color: prioMouse.containsMouse ? Theme.surfaceHover : Theme.surface
-                border.color: quickAdd.priority > 0 ? Theme.priorityColor(quickAdd.priority) : Theme.border
-                border.width: 1
-                Behavior on border.color { ColorAnimation { duration: 100 } }
-
-                Row {
-                    id: prioRow
-                    anchors.centerIn: parent
-                    spacing: 6
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 10; height: 10; radius: 5
-                        color: quickAdd.priority > 0 ? Theme.priorityColor(quickAdd.priority) : Theme.textMuted
-                    }
-                    Label {
-                        visible: !quickAdd.compact
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: quickAdd.priority > 0 ? Theme.priorityName(quickAdd.priority) : "Приоритет"
-                        font.pixelSize: Theme.fontBody
-                        font.family: Theme.fontFamily
-                        color: Theme.textSecondary
-                    }
-                    AppIcon {
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "chevron-down"; size: 13; color: Theme.textMuted
-                    }
-                }
-                MouseArea {
-                    id: prioMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: priorityMenu.popup()
+                onTextChanged: {
+                    todayVm.clearError()
+                    quickAdd.persistDraft()
                 }
             }
-
+            IconButton {
+                objectName: "quickAddPriority"
+                iconName: "flag"
+                glyphColor: quickAdd.priority ? Theme.priorityColor(quickAdd.priority) : Theme.textMuted
+                tip: "Приоритет · " + Theme.priorityName(quickAdd.priority)
+                onClicked: priorityMenu.popup(this, width - priorityMenu.width, height + 4)
+            }
             AppButton {
-                text: quickAdd.compact ? "" : (quickAdd.expanded ? "Свернуть" : "Детали")
+                objectName: "quickAddDetails"
+                text: quickAdd.expanded ? "Свернуть" : "Детали"
                 variant: "ghost"
-                iconName: quickAdd.expanded ? "chevron-up" : "note"
-                onClicked: quickAdd.expanded = !quickAdd.expanded
-                ToolTip.visible: quickAdd.compact && hovered
-                ToolTip.text: quickAdd.expanded ? "Свернуть" : "Детали"
+                iconName: quickAdd.expanded ? "chevron-up" : "chevron-down"
+                leftPadding: 6
+                onClicked: quickAdd.toggleDetails()
             }
             AppButton {
-                text: quickAdd.compact ? "" : "Добавить"
+                objectName: "quickAddSubmit"
+                text: "Добавить"
                 variant: "primary"
                 iconName: "plus"
-                enabled: !todayVm.busy
+                enabled: !todayVm.busy && titleField.text.trim().length > 0
                 onClicked: quickAdd.submit()
-                ToolTip.visible: quickAdd.compact && hovered
-                ToolTip.text: "Добавить"
+                ToolTip.visible: hovered
+                ToolTip.text: "Добавить (Enter)"
             }
         }
 
         RowLayout {
-            visible: quickAdd.draftRestored || quickAdd._draftTouched
+            visible: quickAdd.draftRestored || quickAdd._draftTouched || titleField.text.length > 0
             Layout.fillWidth: true
+            spacing: Theme.spacingSm
+            AppIcon {
+                name: calendarCheck.checked || quickAdd.preview.date ? "calendar" : "inbox"
+                color: Theme.accent
+                size: 16
+            }
             Label {
-                objectName: "quickAddDraftNotice"
-                text: quickAdd.draftRestored
-                      ? "Черновик восстановлен" : "Несохранённый черновик"
-                color: Theme.textMuted
+                objectName: "quickAddPreview"
+                text: quickAdd.whenText
+                color: Theme.accent
+                font.weight: Font.Medium
                 font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
+                elide: Text.ElideRight
                 Layout.fillWidth: true
             }
-            AppButton {
+            Badge {
+                visible: !quickAdd.expanded && tags.selectedIds.length > 0
+                text: tags.selectedIds.length + " " + Theme.plural(tags.selectedIds.length, "тег", "тега", "тегов")
+            }
+            PriorityPill { priority: quickAdd.priority }
+            Label {
+                objectName: "quickAddDraftNotice"
+                text: quickAdd.draftRestored ? "Черновик восстановлен" : "Черновик"
+                visible: !!quickAdd.draftStore && (quickAdd.draftRestored || quickAdd._draftTouched)
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontCaption
+            }
+            IconButton {
                 objectName: "quickAddDiscardDraft"
-                text: "Сбросить черновик"
-                variant: "ghost"
+                tip: "Сбросить черновик"
+                iconName: "close"
                 onClicked: quickAdd.clearForm()
             }
         }
@@ -283,6 +297,15 @@ Panel {
                 onTextChanged: quickAdd.persistDraft()
             }
 
+            TagPicker {
+                id: tags
+                objectName: "quickAddTags"
+                Layout.fillWidth: true
+                availableTags: todayVm.availableTags
+                onCreateRequested: name => handleCreated(todayVm.createTag(name))
+                onSelectedIdsChanged: quickAdd.persistDraft()
+            }
+
             RowLayout {
                 spacing: Theme.spacingMd
                 Layout.fillWidth: true
@@ -290,7 +313,7 @@ Panel {
                 CheckBox {
                     id: calendarCheck
                     objectName: "quickAddCalendar"
-                    text: "Добавить в календарь"
+                    text: "Назначить дату"
                     font.pixelSize: Theme.fontBody
                     font.family: Theme.fontFamily
                     onCheckedChanged: {

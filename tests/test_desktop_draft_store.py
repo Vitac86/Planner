@@ -218,3 +218,51 @@ def test_viewmodel_disk_error_preserves_draft_and_clears_after_retry(
     assert DraftStore(tmp_path / "drafts.json").load("quick-add", "")["title"] == (
         "Не потерять текст"
     )
+
+
+def test_edit_patch_ignores_reordered_tags_and_inactive_schedule_fields(qt_app):
+    vm = DraftsViewModel(DraftStore())
+    original = {"title": "Meeting", "notes": "", "completed": False, "mode": "none",
+                "timeText": "", "durationText": "60", "tagIds": [1, 2]}
+    edit = {**original, "timeText": "10:00", "tagIds": [2, 1], "notes": "Bring ID"}
+    patch = vm.editorPatch(original, edit)
+    assert patch == {"notes": "Bring ID", "_base": {"notes": ""}}
+    assert vm.editorPatch(original, {**edit, "notes": ""}) == {}
+    latest = {**original, "tagIds": [3], "completed": True, "title": "New name"}
+    merged = vm.mergeEditorPatch(patch, latest)
+    assert merged == {"base": latest, "fields": {"notes": "Bring ID"}, "conflicts": []}
+    assert vm.mergeEditorPatch(patch, edit)["fields"] == {}
+
+
+def test_edit_conflicts_survive_restart_until_an_explicit_choice(tmp_path, qt_app):
+    vm = DraftsViewModel(DraftStore(tmp_path / "drafts.json"))
+    base = {"tagIds": [1], "mode": "timed", "dateText": "2026-10-10", "timeText": "10:00",
+            "durationText": "45", "notes": "", "title": "Original"}
+    mine = {**base, "tagIds": [2], "timeText": "11:00", "notes": "Note"}
+    current = {**base, "tagIds": [3], "dateText": "2026-10-11", "title": "Updated"}
+    patch = vm.editorPatch(base, mine)
+    merged = vm.mergeEditorPatch(patch, current)
+    assert [item["key"] for item in merged["conflicts"]] == ["mode", "tagIds"]
+    assert merged["conflicts"][0]["latest"]["timeText"] == "10:00"
+    assert merged["conflicts"][0]["latest"]["dateText"] == "2026-10-11"
+    assert merged["fields"]["notes"] == "Note"
+    assert "title" not in merged["fields"]
+    # Returning to the original tag without confirming must not drop a newer tag.
+    still_editing = {**current, **merged["fields"], "tagIds": [1]}
+    vm.saveDraft("editor:task", "uid", vm.editorPatch(merged["base"], still_editing))
+    vm.flush()
+    fresh = DraftsViewModel(DraftStore(tmp_path / "drafts.json"))
+    reopened = fresh.mergeEditorPatch(fresh.loadDraft("editor:task", "uid"), current)
+    assert reopened["conflicts"] == merged["conflicts"]
+
+
+def test_draft_conflicts_preserve_rule_and_schedule_as_distinct_groups(qt_app):
+    vm = DraftsViewModel(DraftStore())
+    original = {"recurring": True, "rule": {"frequency": "daily", "interval": 1},
+                "rulePreset": "custom", "mode": "allday", "dateText": "2026-12-28"}
+    edited = {**original, "rule": {"frequency": "weekly", "interval": 1}}
+    fresh = {**original, "dateText": "2026-12-30", "rule": {"frequency": "monthly"}}
+    merged = vm.mergeEditorPatch(vm.editorPatch(original, edited), fresh)
+    assert [row["key"] for row in merged["conflicts"]] == ["rule"]
+    assert "dateText" not in merged["fields"]
+    assert merged["fields"]["rule"] == edited["rule"]
