@@ -71,6 +71,35 @@ Dialog {
 
     // Режим планирования: "none" | "allday" | "timed" (domain/scheduling.py).
     property string schedMode: "none"
+    property string inputError: ""
+
+    readonly property bool compact: (parent ? parent.height : 720) < 640
+    readonly property bool hasDraft: draftRestored || _draftTouched
+    readonly property bool slotDiffers: draftRestored && !isEdit && !!_draftBaseData.slotRequested
+        && (schedMode !== _draftBaseData.mode || dateField.dateText !== _draftBaseData.dateText
+            || (schedMode === "timed" && timeField.timeText !== _draftBaseData.timeText))
+
+    function applyRequestedSlot() {
+        if (!slotDiffers) return
+        schedMode = _draftBaseData.mode
+        dateField.dateText = _draftBaseData.dateText
+        timeField.timeText = _draftBaseData.timeText || ""
+        if (schedMode === "timed" && !durationPicker.durationText)
+            durationPicker.reset(_defaultDuration())
+        _updateRecurrenceSummary()
+    }
+
+    // Только предпросмотр. Итоговый интервал проверяет и сохраняет Python.
+    function endTimePreview(start, duration) {
+        var match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(start)
+        var minutes = Number(duration || 60)
+        if (!match || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
+            return ""
+        var end = Number(match[1]) * 60 + Number(match[2]) + minutes
+        return "до " + String(Math.floor(end / 60) % 24).padStart(2, "0")
+               + ":" + String(end % 60).padStart(2, "0")
+               + (end >= 1440 ? " (+1 день)" : "")
+    }
 
     signal deleteRequested(string uid)
 
@@ -86,10 +115,11 @@ Dialog {
     anchors.centerIn: parent
     modal: true
     focus: true
-    width: Math.min(600, (parent ? parent.width : 600) - 48)
+    width: Math.min(640, (parent ? parent.width : 680) - 32)
     height: Math.min(implicitHeight,
                      Math.max(360, (parent ? parent.height : 720) - 32))
-    padding: Theme.spacingXl
+    horizontalPadding: Theme.spacingXl
+    verticalPadding: Theme.spacingLg
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     enter: Transition {
@@ -115,7 +145,7 @@ Dialog {
         color: Theme.surface
         border.color: Theme.border
         border.width: 1
-        layer.enabled: true
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.shadowColor
@@ -130,14 +160,15 @@ Dialog {
     // Ctrl+S сохраняет, пока диалог открыт (и не мешает окну, когда закрыт).
     Shortcut {
         sequence: "Ctrl+S"
-        enabled: taskEditorDialog.visible
+        enabled: taskEditorDialog.opened && taskEditorDialog.activeFocus
+                 && !timeField.pickerOpen && !dateField.pickerOpen && !tagPicker.pickerOpen
         onActivated: taskEditorDialog.submit()
     }
 
     // ---- открытие ----------------------------------------------------------
 
     function _defaultDuration() {
-        return preferences ? String(preferences.defaultDurationMinutes) : ""
+        return preferences ? String(preferences.defaultDurationMinutes) : "60"
     }
 
     function _draftPayload() {
@@ -155,6 +186,8 @@ Dialog {
 
     function _draftChanged() {
         if (!_draftActive || _draftHydrating) return
+        inputError = ""
+        if (vm && vm.editorError) vm.clearEditorError()
         _draftTouched = true
         _persistDraft()
     }
@@ -258,7 +291,7 @@ Dialog {
         taskEditorDialog.schedMode = data.mode || "none"
         dateField.dateText = data.dateText || ""
         timeField.timeText = data.timeText || ""
-        durationPicker.reset(data.durationText || "")
+        durationPicker.reset(data.durationText || _defaultDuration())
         completedCheck.checked = !!data.completed
         tagPicker.reset(data.tagIds || [])
         taskEditorDialog.linkedTask = !!data.isLinked
@@ -279,10 +312,11 @@ Dialog {
         taskEditorDialog.remoteSplitRole = data.remoteSplitRole || ""
         taskEditorDialog.recurEnabled = !!data.recurring || taskEditorDialog.seriesOccurrence
         ruleEditor.reset(data.rule || {},
-                         (data.recurring || data.isSeriesOccurrence) ? "custom" : "")
+                         (data.recurring || data.isSeriesOccurrence) ? "custom" : "every_day")
         taskEditorDialog._origScheduleJson = taskEditorDialog._scheduleJson()
         taskEditorDialog._origRuleJson = JSON.stringify(ruleEditor.ruleMap())
         taskEditorDialog._updateRecurrenceSummary()
+        inputError = ""
         vm.clearEditorError()
         Qt.callLater(function() {
             if (formScroll.contentItem)
@@ -296,6 +330,7 @@ Dialog {
         recurringInstance = false
         _beginDraft({
             mode: (prefillDateText && prefillDateText.length > 0) ? "allday" : "none",
+            slotRequested: !!prefillDateText,
             dateText: prefillDateText || "", durationText: _defaultDuration()
         }, "editor:new", "", true)
         open()
@@ -312,8 +347,17 @@ Dialog {
     // Создание из шаблона: форма предзаполнена, ничего не сохранено
     // до явного «Создать». data — vm.templatePrefill(uid).
     function openFromTemplate(data) {
-        if (!data || !data.exists)
+        if (!data || !data.exists) return
+        var saved = draftStore ? draftStore.loadDraft("editor:new", "") : ({})
+        if (saved && Object.keys(saved).length > 0) {
+            replaceDraft.pending = data
+            replaceDraft.openFor("")
             return
+        }
+        _openTemplate(data)
+    }
+
+    function _openTemplate(data) {
         isEdit = false
         taskUid = ""
         recurringInstance = false
@@ -325,7 +369,7 @@ Dialog {
 
     // Ctrl+Shift+N: сразу запланированная задача (ближайший час; дата —
     // сегодня или переданная, например выбранный день календаря).
-    function openForCreateScheduled(prefillDateText) {
+    function openForCreateScheduled(prefillDateText, prefillTimeText) {
         isEdit = false
         taskUid = ""
         recurringInstance = false
@@ -334,7 +378,8 @@ Dialog {
             mode: defaults.mode,
             dateText: (prefillDateText && prefillDateText.length > 0)
                       ? prefillDateText : defaults.dateText,
-            timeText: defaults.timeText, durationText: _defaultDuration()
+            slotRequested: !!prefillDateText || !!prefillTimeText,
+            timeText: prefillTimeText || defaults.timeText, durationText: _defaultDuration()
         }, "editor:new", "", true)
         open()
         titleField.forceActiveFocus()
@@ -417,11 +462,13 @@ Dialog {
     // ---- режимы и пресеты -----------------------------------------------------
 
     function _setMode(value) {
-        if (taskEditorDialog.recurringInstance)
+        if (taskEditorDialog.recurringInstance || (recurEnabled && value === "none"))
             return
         if (value === taskEditorDialog.schedMode)
             return
         taskEditorDialog.schedMode = value
+        if (value === "timed" && !durationPicker.durationText)
+            durationPicker.reset(_defaultDuration())
         // Дозаполнение по умолчанию — из Python (DEFAULT_START_TIME и т.п.).
         if (value !== "none"
                 && (dateField.dateText === ""
@@ -446,6 +493,8 @@ Dialog {
         if (!res.ok)
             return
         taskEditorDialog.schedMode = res.mode
+        if (res.mode === "timed" && !durationPicker.durationText)
+            durationPicker.reset(_defaultDuration())
         dateField.dateText = res.dateText
         timeField.timeText = res.timeText
         taskEditorDialog._updateRecurrenceSummary()
@@ -456,8 +505,24 @@ Dialog {
     }
 
     function submit() {
-        if (vm.busy)
+        if (vm.busy || !_draftActive)
             return
+        // Вернуть первое некорректное поле в видимую часть формы.
+        // Незавершённые поля обрабатываем до вызова сервиса.
+        if (!titleField.text.trim()) {
+            titleField.forceActiveFocus()
+            formScroll.contentItem.contentY = 0
+        } else if (schedMode === "timed" && !timeField.validTime) {
+            // strptime принимает и «9:3». Не сохранять недописанные минуты как 03.
+            inputError = "Укажите время начала, например 09:30."
+            timeField.focusInput()
+            return
+        } else if (schedMode === "timed" && durationPicker.customVisible
+                   && !durationPicker.validCustom) {
+            inputError = "Укажите длительность от 1 до 1440 минут."
+            durationPicker.focusCustom()
+            return
+        }
         // Экземпляр локальной серии: область изменений выбирается ЯВНО,
         // случайного «применить ко всем будущим» нет.
         if (taskEditorDialog.isEdit && taskEditorDialog.seriesOccurrence) {
@@ -543,7 +608,7 @@ Dialog {
         id: deleteSeriesConfirmFactory
         ConfirmDialog {
             objectName: "seriesDeleteConfirm"
-            headerText: "Удалить локальную серию?"
+            headerText: "Удалить серию?"
             message: "Будущие невыполненные экземпляры будут удалены. "
                      + "Выполненные экземпляры и прошлая история сохранятся."
             confirmText: "Удалить серию"
@@ -560,36 +625,32 @@ Dialog {
             objectName: "taskTemplatePicker"
             onTemplateChosen: uid => {
                 var data = taskEditorDialog.vm.templatePrefill(uid)
-                if (data && data.exists) {
-                    taskEditorDialog._draftHydrating = true
-                    taskEditorDialog._resetForm(data)
-                    taskEditorDialog._draftHydrating = false
-                    taskEditorDialog._draftChanged()
-                }
+                if (data && data.exists)
+                    taskEditorDialog.openFromTemplate(data)
             }
         }
     }
 
+    ConfirmDialog {
+        id: replaceDraft
+        objectName: "editorReplaceDraft"
+        property var pending
+        headerText: "Заменить черновик?"
+        message: "Шаблон заменит введённый текст и параметры задачи."
+        confirmText: "Заменить"
+        onConfirmed: taskEditorDialog._openTemplate(pending)
+    }
+
+    component FieldLabel: Label {
+        font.pixelSize: Theme.fontCaption + 1
+        font.weight: Font.Medium
+        font.family: Theme.fontFamily
+        color: Theme.textSecondary
+        Layout.preferredWidth: 100
+    }
+
     contentItem: ColumnLayout {
-        spacing: Theme.spacingMd
-
-        // Основная форма прокручивается, а действия остаются закреплены снизу.
-        // На обычной высоте ScrollBar скрыт и внешний вид остаётся прежним;
-        // при минимальном окне 680x560 footer всё равно всегда доступен.
-        ScrollView {
-            id: formScroll
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            implicitHeight: formColumn.implicitHeight
-            contentWidth: availableWidth
-            clip: true
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            ScrollBar.vertical.policy: ScrollBar.AsNeeded
-
-            ColumnLayout {
-                id: formColumn
-                width: formScroll.availableWidth
-                spacing: Theme.spacingMd
+        spacing: taskEditorDialog.compact ? Theme.spacingSm : Theme.spacingMd
 
         // ---- шапка ----
         RowLayout {
@@ -608,21 +669,45 @@ Dialog {
                     size: 19
                 }
             }
-            Label {
-                text: taskEditorDialog.isEdit ? "Редактировать задачу" : "Новая задача"
-                font.pixelSize: Theme.fontTitle
-                font.family: Theme.fontFamily
-                font.weight: Font.DemiBold
-                color: Theme.textPrimary
-                Layout.alignment: Qt.AlignVCenter
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 44
+                spacing: 2
+                Label {
+                    text: taskEditorDialog.isEdit ? "Редактировать задачу" : "Новая задача"
+                    font.pixelSize: Theme.fontTitle
+                    font.family: Theme.fontFamily
+                    font.weight: Font.DemiBold
+                    color: Theme.textPrimary
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+                Label {
+                    objectName: "editorDraftNotice"
+                    text: taskEditorDialog.draftRestored ? "Черновик восстановлен"
+                        : taskEditorDialog.hasDraft ? "Изменения в черновике"
+                        : "Ctrl+S для сохранения"
+                    font.pixelSize: Theme.fontCaption
+                    font.family: Theme.fontFamily
+                    color: taskEditorDialog.draftRestored ? Theme.accent : Theme.textMuted
+                }
             }
             SeriesBadge {
+                compact: taskEditorDialog.hasDraft
                 isLocalSeries: taskEditorDialog.seriesOccurrence
                 isGoogleSeries: taskEditorDialog.recurringInstance
                 isException: taskEditorDialog.seriesException
                 Layout.alignment: Qt.AlignVCenter
             }
-            Item { Layout.fillWidth: true }
+            AppButton {
+                objectName: "editorDiscardDraft"
+                text: "Сбросить черновик"
+                visible: taskEditorDialog.hasDraft
+                variant: "ghost"
+                enabled: !taskEditorDialog.vm || !taskEditorDialog.vm.busy
+                Accessible.name: "Сбросить черновик"
+                onClicked: taskEditorDialog.discardDraft()
+            }
             AppButton {
                 visible: !taskEditorDialog.isEdit
                 text: "Из шаблона"
@@ -638,26 +723,6 @@ Dialog {
             }
         }
 
-        RowLayout {
-            visible: taskEditorDialog.draftRestored || taskEditorDialog._draftTouched
-            Layout.fillWidth: true
-            Label {
-                objectName: "editorDraftNotice"
-                text: taskEditorDialog.draftRestored
-                      ? "Черновик восстановлен" : "Несохранённый черновик"
-                color: Theme.textMuted
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                Layout.fillWidth: true
-            }
-            AppButton {
-                objectName: "editorDiscardDraft"
-                text: "Сбросить черновик"
-                variant: "ghost"
-                enabled: !taskEditorDialog.vm || !taskEditorDialog.vm.busy
-                onClicked: taskEditorDialog.discardDraft()
-            }
-        }
         Label {
             text: taskEditorDialog.draftStore ? taskEditorDialog.draftStore.storageError : ""
             visible: text.length > 0
@@ -667,468 +732,504 @@ Dialog {
             Layout.fillWidth: true
         }
 
-        // ---- название: главное поле ----
-        AppTextField {
-            id: titleField
-            objectName: "editorTitle"
-            placeholderText: "Что нужно сделать?"
-            font.pixelSize: Theme.fontSubtitle + 1
+        // Шапка, ошибки и действия закреплены. В длинной форме Tab и Shift+Tab
+        // прокручивают только область полей до выбранного элемента.
+        ScrollView {
+            id: formScroll
+            objectName: "editorFormScroll"
             Layout.fillWidth: true
-            onAccepted: taskEditorDialog.submit()
-            onTextChanged: taskEditorDialog._draftChanged()
-        }
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            implicitHeight: formColumn.implicitHeight + 8
+            contentHeight: implicitHeight
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
-        // ---- заметки ----
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 74
-            radius: Theme.radiusSmall
-            color: Theme.surface
-            border.color: notesArea.activeFocus ? Theme.accent : Theme.border
-            border.width: notesArea.activeFocus ? 1.6 : 1
-            Behavior on border.color { ColorAnimation { duration: 100 } }
+            function revealFocus() {
+                var win = formScroll.Window.window
+                var field = win ? win.activeFocusItem : null
+                if (!field || !taskEditorDialog.visible) return
+                var node = field
+                while (node && node !== formColumn) node = node.parent
+                if (!node) return
+                var top = field.mapToItem(formColumn, 0, 0).y
+                var bottom = top + field.height + 8
+                if (top < contentItem.contentY)
+                    contentItem.contentY = Math.max(0, top)
+                else if (bottom > contentItem.contentY + availableHeight)
+                    contentItem.contentY = Math.min(contentHeight, bottom) - availableHeight
+            }
+            Connections {
+                target: formScroll.Window.window
+                enabled: taskEditorDialog.visible
+                function onActiveFocusItemChanged() { Qt.callLater(formScroll.revealFocus) }
+            }
 
-            ScrollView {
-                anchors.fill: parent
-                anchors.margins: 3
-                clip: true
+            ColumnLayout {
+                id: formColumn
+                x: 4
+                y: 4
+                width: formScroll.availableWidth - 8
+                spacing: taskEditorDialog.compact ? Theme.spacingSm : Theme.spacingMd
 
-                B.TextArea {
-                    id: notesArea
-                    objectName: "editorNotes"
+                AppButton {
+                    objectName: "editorApplySlot"
+                    visible: taskEditorDialog.slotDiffers
+                    variant: "secondary"
+                    iconName: "calendar"
+                    text: visible && uiVm ? "Перенести черновик · " + uiVm.humanDate(taskEditorDialog._draftBaseData.dateText)
+                          + ", " + (taskEditorDialog._draftBaseData.timeText || "весь день") : ""
+                    onClicked: taskEditorDialog.applyRequestedSlot()
+                }
+                // ---- название: главное поле ----
+                AppTextField {
+                    id: titleField
+                    objectName: "editorTitle"
+                    placeholderText: "Что нужно сделать?"
+                    Accessible.name: "Название задачи"
+                    font.pixelSize: Theme.fontSubtitle + 1
+                    Layout.fillWidth: true
+                    onAccepted: taskEditorDialog.submit()
                     onTextChanged: taskEditorDialog._draftChanged()
-                    placeholderText: "Заметки (необязательно)"
-                    placeholderTextColor: Theme.textMuted
-                    wrapMode: TextArea.Wrap
-                    selectByMouse: true
-                    font.pixelSize: Theme.fontBody
-                    font.family: Theme.fontFamily
-                    color: Theme.textPrimary
-                    background: null
                 }
-            }
-        }
 
-        // ---- планирование ----
-        Label {
-            text: "Планирование"
-            font.pixelSize: Theme.fontCaption
-            font.family: Theme.fontFamily
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.4
-            color: Theme.textMuted
-            Layout.topMargin: Theme.spacingXs
-        }
+                // ---- заметки ----
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: taskEditorDialog.compact ? 52 : 60
+                    radius: Theme.radiusSmall
+                    color: Theme.surface
+                    border.color: notesArea.activeFocus ? Theme.accent : Theme.border
+                    border.width: notesArea.activeFocus ? 1.6 : 1
+                    Behavior on border.color { ColorAnimation { duration: 100 } }
 
-        SegmentedControl {
-            current: taskEditorDialog.schedMode
-            enabled: !taskEditorDialog.recurringInstance
-            options: [
-                { label: "Без даты", value: "none" },
-                { label: "Весь день", value: "allday" },
-                { label: "Со временем", value: "timed" }
-            ]
-            onSelected: value => taskEditorDialog._setMode(value)
-        }
+                    ScrollView {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        contentWidth: availableWidth
+                        clip: true
 
-        GridLayout {
-            visible: taskEditorDialog.schedMode !== "none"
-            columns: 2
-            columnSpacing: Theme.spacingSm
-            rowSpacing: Theme.spacingSm
-            Layout.fillWidth: true
-
-            Label {
-                text: "Дата"
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.textSecondary
-            }
-            DatePickerField {
-                id: dateField
-                objectName: "editorDate"
-                enabled: !taskEditorDialog.recurringInstance
-                Layout.fillWidth: true
-                Layout.maximumWidth: 300
-                onDateTextChanged: {
-                    taskEditorDialog._updateRecurrenceSummary()
-                    taskEditorDialog._draftChanged()
-                }
-            }
-
-            Label {
-                visible: taskEditorDialog.schedMode === "timed"
-                text: "Время"
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.textSecondary
-            }
-            TimePickerField {
-                id: timeField
-                objectName: "editorTime"
-                visible: taskEditorDialog.schedMode === "timed"
-                enabled: !taskEditorDialog.recurringInstance
-                onAccepted: taskEditorDialog.submit()
-                onTimeTextChanged: {
-                    taskEditorDialog._updateRecurrenceSummary()
-                    taskEditorDialog._draftChanged()
-                }
-            }
-
-            Label {
-                visible: taskEditorDialog.schedMode === "timed"
-                text: "Длительность"
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.textSecondary
-                Layout.alignment: Qt.AlignTop
-                Layout.topMargin: 6
-            }
-            DurationPicker {
-                id: durationPicker
-                objectName: "editorDuration"
-                onDurationTextChanged: {
-                    taskEditorDialog._updateRecurrenceSummary()
-                    taskEditorDialog._draftChanged()
-                }
-                visible: taskEditorDialog.schedMode === "timed"
-                enabled: !taskEditorDialog.recurringInstance
-                presets: taskEditorDialog.vm ? taskEditorDialog.vm.durationPresets : []
-                Layout.fillWidth: true
-            }
-        }
-
-        SchedulePresetBar {
-            presets: taskEditorDialog.vm ? taskEditorDialog.vm.editorPresets : []
-            enabled: !taskEditorDialog.recurringInstance
-            plusHourEnabled: taskEditorDialog.schedMode === "timed"
-                             && timeField.timeText.length > 0
-            onTriggered: presetId => taskEditorDialog._applyPreset(presetId)
-            Layout.fillWidth: true
-        }
-
-        // ---- повторение (локальная серия, Phase 3.2A) ----
-        RowLayout {
-            visible: !taskEditorDialog.recurringInstance
-                     && (!taskEditorDialog.isEdit || taskEditorDialog.seriesOccurrence)
-            spacing: Theme.spacingSm
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spacingXs
-
-            Switch {
-                id: recurSwitch
-                text: "Повторять"
-                font.pixelSize: Theme.fontBody
-                font.family: Theme.fontFamily
-                checked: taskEditorDialog.recurEnabled
-                // Экземпляр существующей серии не «выключается» из серии
-                // тумблером: серией управляют области изменений и действия
-                // «остановить/удалить серию».
-                enabled: !taskEditorDialog.isEdit || !taskEditorDialog.seriesOccurrence
-                Accessible.name: "Повторять задачу"
-                onToggled: {
-                    taskEditorDialog.recurEnabled = checked
-                    if (checked && taskEditorDialog.schedMode === "none")
-                        taskEditorDialog._setMode("allday")
-                    taskEditorDialog._updateRecurrenceSummary()
-                }
-            }
-            Label {
-                visible: taskEditorDialog.recurEnabled && taskEditorDialog.seriesTimezone.length > 0
-                text: "Часовой пояс: " + taskEditorDialog.seriesTimezone
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.textMuted
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-            Label {
-                visible: taskEditorDialog.recurEnabled && taskEditorDialog.seriesTimezone.length === 0
-                         && taskEditorDialog.vm !== undefined && taskEditorDialog.vm !== null
-                text: "Часовой пояс: " + (taskEditorDialog.vm ? taskEditorDialog.vm.localTimezoneName : "")
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.textMuted
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-        }
-
-        Label {
-            visible: taskEditorDialog.seriesOccurrence && taskEditorDialog.seriesSummaryText.length > 0
-            text: "Серия: " + taskEditorDialog.seriesSummaryText
-            font.pixelSize: Theme.fontCaption
-            font.family: Theme.fontFamily
-            color: Theme.textSecondary
-            wrapMode: Text.WordWrap
-            Layout.fillWidth: true
-        }
-
-        SeriesOccurrenceBadge {
-            visible: taskEditorDialog.isEdit
-                     && taskEditorDialog.seriesOccurrence
-                     && taskEditorDialog.seriesLinkedToGoogle
-            Layout.alignment: Qt.AlignLeft
-        }
-
-        OccurrenceSyncStatus {
-            visible: taskEditorDialog.isEdit
-                     && taskEditorDialog.seriesOccurrence
-                     && taskEditorDialog.seriesLinkedToGoogle
-            statusCode: taskEditorDialog.occurrenceSyncStatus
-            statusText: taskEditorDialog.occurrenceSyncStatusText
-            Layout.fillWidth: true
-        }
-
-        Label {
-            visible: taskEditorDialog.isEdit
-                     && taskEditorDialog.seriesOccurrence
-                     && taskEditorDialog.seriesLinkedToGoogle
-            text: "Original slot: " + taskEditorDialog.occurrenceOriginalSlot
-                  + (taskEditorDialog.occurrenceRemoteStatus.length > 0
-                     ? " | Google: " + taskEditorDialog.occurrenceRemoteStatus : "")
-            font.pixelSize: Theme.fontCaption
-            font.family: Theme.fontFamily
-            color: Theme.textMuted
-            wrapMode: Text.WordWrap
-            Layout.fillWidth: true
-            Accessible.name: text
-        }
-
-        RowLayout {
-            visible: taskEditorDialog.isEdit && taskEditorDialog.seriesOccurrence
-            Layout.fillWidth: true
-            spacing: Theme.spacingSm
-            Label {
-                text: "Google: " + taskEditorDialog.seriesLinkStatus
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.textSecondary
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-                Accessible.name: text
-            }
-            AppButton {
-                text: "Google Calendar…"
-                iconName: "repeat"
-                variant: "secondary"
-                enabled: taskEditorDialog.vm ? !taskEditorDialog.vm.busy : true
-                Accessible.description:
-                    "Предпросмотр данных и явные действия связи серии с Google Calendar"
-                onClicked: {
-                    taskEditorDialog._prepareNestedPopups()
-                    taskEditorDialog._seriesGoogleLinkObject.openFor(
-                        taskEditorDialog.seriesUid)
-                }
-            }
-        }
-
-        RecurrenceRuleEditor {
-            id: ruleEditor
-            objectName: "editorRecurrence"
-            visible: taskEditorDialog.recurEnabled && !taskEditorDialog.recurringInstance
-                     && (!taskEditorDialog.isEdit || taskEditorDialog.seriesOccurrence)
-            presets: taskEditorDialog.vm ? taskEditorDialog.vm.recurrencePresets : []
-            Layout.fillWidth: true
-            onRuleEdited: {
-                taskEditorDialog._updateRecurrenceSummary()
-                taskEditorDialog._draftChanged()
-            }
-        }
-
-        Label {
-            visible: taskEditorDialog.recurEnabled && !taskEditorDialog.isEdit
-            text: "Локальная серия: повторения существуют только в Planner "
-                  + "Desktop и не отправляются в Google Calendar."
-            font.pixelSize: Theme.fontCaption
-            font.family: Theme.fontFamily
-            color: Theme.textMuted
-            wrapMode: Text.WordWrap
-            Layout.fillWidth: true
-        }
-
-        TagPicker {
-            id: tagPicker
-            objectName: "editorTags"
-            onSelectedIdsChanged: taskEditorDialog._draftChanged()
-            Layout.fillWidth: true
-            availableTags: taskEditorDialog.vm ? taskEditorDialog.vm.availableTags : []
-            onCreateRequested: name => {
-                var result = taskEditorDialog.vm.createTag(name)
-                handleCreated(result)
-            }
-        }
-
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
-
-        // ---- приоритет и «выполнено» ----
-        RowLayout {
-            spacing: Theme.spacingMd
-            Layout.fillWidth: true
-
-            Label {
-                text: "Приоритет"
-                font.pixelSize: Theme.fontBody
-                font.family: Theme.fontFamily
-                color: Theme.textSecondary
-            }
-            Row {
-                id: priorityRow
-                objectName: "editorPriority"
-                property int current: 0
-                onCurrentChanged: taskEditorDialog._draftChanged()
-                spacing: Theme.spacingXs
-
-                Repeater {
-                    model: ["Нет", "Низкий", "Средний", "Высокий"]
-                    delegate: Rectangle {
-                        id: prioChip
-                        required property string modelData
-                        required property int index
-
-                        readonly property bool active: priorityRow.current === index
-                        implicitHeight: 30
-                        implicitWidth: prioRow.implicitWidth + 20
-                        radius: Theme.radiusPill
-                        color: active ? Theme.priorityBgColor(index)
-                             : prioHover.hovered ? Theme.surfaceHover : Theme.surface
-                        border.color: active ? Theme.priorityColor(index) : Theme.border
-                        border.width: 1
-                        Behavior on color { ColorAnimation { duration: 90 } }
-
-                        Row {
-                            id: prioRow
-                            anchors.centerIn: parent
-                            spacing: 5
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 8; height: 8; radius: 4
-                                color: prioChip.index > 0
-                                       ? Theme.priorityColor(prioChip.index)
-                                       : Theme.textMuted
-                            }
-                            Label {
-                                text: prioChip.modelData
-                                font.pixelSize: Theme.fontCaption + 1
-                                font.family: Theme.fontFamily
-                                font.weight: prioChip.active ? Font.DemiBold : Font.Medium
-                                color: prioChip.active
-                                       ? Theme.priorityColor(prioChip.index)
-                                       : Theme.textSecondary
-                            }
-                        }
-                        HoverHandler { id: prioHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler {
-                            onTapped: {
-                                prioChip.forceActiveFocus()
-                                priorityRow.current = prioChip.index
-                            }
-                        }
-                        activeFocusOnTab: true
-                        Keys.onReturnPressed: priorityRow.current = prioChip.index
-                        Keys.onSpacePressed: priorityRow.current = prioChip.index
-                        Accessible.role: Accessible.RadioButton
-                        Accessible.name: "Приоритет: " + prioChip.modelData
-                        Accessible.checked: prioChip.active
-                        Accessible.focusable: true
-
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: -2
-                            radius: parent.radius
-                            color: "transparent"
-                            border.color: Theme.focusRing
-                            border.width: 2
-                            visible: prioChip.activeFocus
+                        B.TextArea {
+                            id: notesArea
+                            objectName: "editorNotes"
+                            onTextChanged: taskEditorDialog._draftChanged()
+                            placeholderText: "Заметки (необязательно)"
+                            Accessible.name: "Заметки"
+                            leftPadding: 9
+                            topPadding: 6
+                            Keys.priority: Keys.BeforeItem
+                            Keys.onTabPressed: priorityChips.itemAt(0).forceActiveFocus(Qt.TabFocusReason)
+                            Keys.onBacktabPressed: titleField.forceActiveFocus(Qt.BacktabFocusReason)
+                            placeholderTextColor: Theme.textMuted
+                            wrapMode: TextArea.Wrap
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            font.family: Theme.fontFamily
+                            color: Theme.textPrimary
+                            background: null
                         }
                     }
                 }
-            }
-            Item { Layout.fillWidth: true }
-            CheckBox {
-                id: completedCheck
-                objectName: "editorCompleted"
-                onCheckedChanged: taskEditorDialog._draftChanged()
-                text: "Выполнено"
-                visible: taskEditorDialog.isEdit
-                font.pixelSize: Theme.fontBody
-                font.family: Theme.fontFamily
+
+                // ---- приоритет и «выполнено» ----
+                RowLayout {
+                    spacing: Theme.spacingSm
+                    Layout.fillWidth: true
+
+                    FieldLabel { text: "Приоритет" }
+                    Row {
+                        id: priorityRow
+                        objectName: "editorPriority"
+                        property int current: 0
+                        onCurrentChanged: taskEditorDialog._draftChanged()
+                        spacing: Theme.spacingXs
+
+                        Repeater {
+                            id: priorityChips
+                            model: ["Нет", "Низкий", "Средний", "Высокий"]
+                            delegate: Rectangle {
+                                id: prioChip
+                                required property string modelData
+                                required property int index
+
+                                readonly property bool active: priorityRow.current === index
+                                implicitHeight: 30
+                                implicitWidth: prioRow.implicitWidth + 16
+                                radius: Theme.radiusPill
+                                color: active ? Theme.priorityBgColor(index)
+                                     : prioHover.hovered ? Theme.surfaceHover : Theme.surface
+                                border.color: active ? Theme.priorityColor(index) : Theme.border
+                                border.width: 1
+                                Behavior on color { ColorAnimation { duration: 90 } }
+
+                                Row {
+                                    id: prioRow
+                                    anchors.centerIn: parent
+                                    spacing: 5
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 8; height: 8; radius: 4
+                                        color: prioChip.index > 0
+                                               ? Theme.priorityColor(prioChip.index)
+                                               : Theme.textMuted
+                                    }
+                                    Label {
+                                        text: prioChip.modelData
+                                        font.pixelSize: Theme.fontCaption + 1
+                                        font.family: Theme.fontFamily
+                                        font.weight: prioChip.active ? Font.DemiBold : Font.Medium
+                                        color: prioChip.active ? Theme.textPrimary : Theme.textSecondary
+                                    }
+                                }
+                                HoverHandler { id: prioHover; cursorShape: Qt.PointingHandCursor }
+                                TapHandler {
+                                    onTapped: {
+                                        prioChip.forceActiveFocus()
+                                        priorityRow.current = prioChip.index
+                                    }
+                                }
+                                activeFocusOnTab: true
+                                Keys.onReturnPressed: priorityRow.current = prioChip.index
+                                Keys.onSpacePressed: priorityRow.current = prioChip.index
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: "Приоритет: " + prioChip.modelData
+                                Accessible.checked: prioChip.active
+                                Accessible.focusable: true
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: -2
+                                    radius: parent.radius
+                                    color: "transparent"
+                                    border.color: Theme.focusRing
+                                    border.width: 2
+                                    visible: prioChip.activeFocus
+                                }
+                            }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    CheckBox {
+                        id: completedCheck
+                        objectName: "editorCompleted"
+                        onCheckedChanged: taskEditorDialog._draftChanged()
+                        text: "Выполнено"
+                        visible: taskEditorDialog.isEdit
+                        font.pixelSize: Theme.fontBody
+                        font.family: Theme.fontFamily
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingSm
+                    FieldLabel { text: "Расписание" }
+                    SegmentedControl {
+                        current: taskEditorDialog.schedMode
+                        enabled: !taskEditorDialog.recurringInstance
+                        options: taskEditorDialog.recurEnabled ? [
+                            { label: "Весь день", value: "allday" },
+                            { label: "Со временем", value: "timed" }
+                        ] : [
+                            { label: "Без даты", value: "none" },
+                            { label: "Весь день", value: "allday" },
+                            { label: "Со временем", value: "timed" }
+                        ]
+                        onSelected: value => taskEditorDialog._setMode(value)
+                    }
+                    Item { Layout.fillWidth: true }
+                    Switch {
+                        id: recurSwitch
+                        objectName: "editorRepeat"
+                        visible: !taskEditorDialog.recurringInstance
+                                 && (!taskEditorDialog.isEdit || taskEditorDialog.seriesOccurrence)
+                        text: "Повторять"
+                        font.pixelSize: Theme.fontBody
+                        font.family: Theme.fontFamily
+                        checked: taskEditorDialog.recurEnabled
+                        // Экземпляр существующей серии не «выключается» из серии
+                        // тумблером: серией управляют области изменений и действия
+                        // «остановить/удалить серию».
+                        enabled: !taskEditorDialog.isEdit || !taskEditorDialog.seriesOccurrence
+                        Accessible.name: "Повторять задачу"
+                        onToggled: {
+                            taskEditorDialog.recurEnabled = checked
+                            if (checked && taskEditorDialog.schedMode === "none")
+                                taskEditorDialog._setMode("allday")
+                            taskEditorDialog._updateRecurrenceSummary()
+                        }
+                    }
+                }
+
+                SchedulePresetBar {
+                    visible: !taskEditorDialog.recurringInstance
+                    // «Без даты» уже доступно в переключателе расписания.
+                    presets: taskEditorDialog.vm ? taskEditorDialog.vm.editorPresets.filter(
+                        p => p.id !== "unschedule" && (p.id !== "plus_hour" || taskEditorDialog.schedMode === "timed")
+                    ) : []
+                    plusHourEnabled: timeField.validTime
+                    onTriggered: presetId => taskEditorDialog._applyPreset(presetId)
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 100 + Theme.spacingSm
+                }
+
+                RowLayout {
+                    visible: taskEditorDialog.schedMode !== "none"
+                    spacing: Theme.spacingSm
+                    Layout.fillWidth: true
+                    FieldLabel {
+                        text: taskEditorDialog.schedMode === "timed" ? "Начало" : "Дата"
+                    }
+                    DatePickerField {
+                        id: dateField
+                        objectName: "editorDate"
+                        enabled: !taskEditorDialog.recurringInstance
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 200
+                        onDateTextChanged: {
+                            taskEditorDialog._updateRecurrenceSummary()
+                            taskEditorDialog._draftChanged()
+                        }
+                    }
+                    TimePickerField {
+                        id: timeField
+                        objectName: "editorTime"
+                        visible: taskEditorDialog.schedMode === "timed"
+                        enabled: !taskEditorDialog.recurringInstance
+                        Layout.preferredWidth: 104
+                        onAccepted: taskEditorDialog.submit()
+                        onTimeTextChanged: {
+                            taskEditorDialog._updateRecurrenceSummary()
+                            taskEditorDialog._draftChanged()
+                        }
+                    }
+                    Label {
+                        objectName: "editorEndTime"
+                        visible: taskEditorDialog.schedMode === "timed"
+                        text: durationPicker.customVisible && !durationPicker.validCustom ? ""
+                              : taskEditorDialog.endTimePreview(timeField.timeText, durationPicker.durationText)
+                        font.pixelSize: Theme.fontCaption + 1
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        Accessible.name: "Окончание " + text
+                    }
+                }
+
+                RowLayout {
+                    visible: taskEditorDialog.schedMode === "timed"
+                    spacing: Theme.spacingSm
+                    Layout.fillWidth: true
+                    FieldLabel {
+                        text: "Длительность"
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 6
+                    }
+                    DurationPicker {
+                        id: durationPicker
+                        objectName: "editorDuration"
+                        onDurationTextChanged: {
+                            taskEditorDialog._updateRecurrenceSummary()
+                            taskEditorDialog._draftChanged()
+                        }
+                        enabled: !taskEditorDialog.recurringInstance
+                        presets: taskEditorDialog.vm ? taskEditorDialog.vm.durationPresets : []
+                        Layout.fillWidth: true
+                    }
+                }
+
+                Label {
+                    visible: taskEditorDialog.recurEnabled && !taskEditorDialog.recurringInstance
+                    text: "Часовой пояс: " + (taskEditorDialog.seriesTimezone
+                          || (taskEditorDialog.vm ? taskEditorDialog.vm.localTimezoneName : ""))
+                    font.pixelSize: Theme.fontCaption
+                    font.family: Theme.fontFamily
+                    color: Theme.textSecondary
+                    Layout.fillWidth: true
+                }
+
+                Label {
+                    visible: taskEditorDialog.seriesOccurrence && taskEditorDialog.seriesSummaryText.length > 0
+                    text: "Серия: " + taskEditorDialog.seriesSummaryText
+                    font.pixelSize: Theme.fontCaption
+                    font.family: Theme.fontFamily
+                    color: Theme.textSecondary
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
+                SeriesOccurrenceBadge {
+                    visible: taskEditorDialog.isEdit
+                             && taskEditorDialog.seriesOccurrence
+                             && taskEditorDialog.seriesLinkedToGoogle
+                    Layout.alignment: Qt.AlignLeft
+                }
+
+                OccurrenceSyncStatus {
+                    visible: taskEditorDialog.isEdit
+                             && taskEditorDialog.seriesOccurrence
+                             && taskEditorDialog.seriesLinkedToGoogle
+                    statusCode: taskEditorDialog.occurrenceSyncStatus
+                    statusText: taskEditorDialog.occurrenceSyncStatusText
+                    Layout.fillWidth: true
+                }
+
+                Label {
+                    visible: taskEditorDialog.isEdit
+                             && taskEditorDialog.seriesOccurrence
+                             && taskEditorDialog.seriesLinkedToGoogle
+                    text: "Исходное время: " + taskEditorDialog.occurrenceOriginalSlot
+                          + (taskEditorDialog.occurrenceRemoteStatus === "cancelled" ? " · Отменено в Google"
+                             : taskEditorDialog.occurrenceRemoteStatus === "confirmed" ? " · Подтверждено в Google" : "")
+                    font.pixelSize: Theme.fontCaption
+                    font.family: Theme.fontFamily
+                    color: Theme.textMuted
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                    Accessible.name: text
+                }
+
+                RowLayout {
+                    visible: taskEditorDialog.isEdit && taskEditorDialog.seriesOccurrence
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingSm
+                    Label {
+                        text: "Google: " + taskEditorDialog.seriesLinkStatus
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontFamily
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Accessible.name: text
+                    }
+                    AppButton {
+                        text: "Google Calendar…"
+                        iconName: "repeat"
+                        variant: "secondary"
+                        enabled: taskEditorDialog.vm ? !taskEditorDialog.vm.busy : true
+                        Accessible.description:
+                            "Предпросмотр данных и явные действия связи серии с Google Calendar"
+                        onClicked: {
+                            taskEditorDialog._prepareNestedPopups()
+                            taskEditorDialog._seriesGoogleLinkObject.openFor(
+                                taskEditorDialog.seriesUid)
+                        }
+                    }
+                }
+
+                RecurrenceRuleEditor {
+                    id: ruleEditor
+                    objectName: "editorRecurrence"
+                    visible: taskEditorDialog.recurEnabled && !taskEditorDialog.recurringInstance
+                             && (!taskEditorDialog.isEdit || taskEditorDialog.seriesOccurrence)
+                    presets: taskEditorDialog.vm ? taskEditorDialog.vm.recurrencePresets : []
+                    Layout.fillWidth: true
+                    onRuleEdited: {
+                        taskEditorDialog._updateRecurrenceSummary()
+                        taskEditorDialog._draftChanged()
+                    }
+                }
+
+                Label {
+                    visible: taskEditorDialog.recurEnabled && !taskEditorDialog.isEdit
+                    text: "Повторения создаются в Planner. Подключить серию к Google Calendar можно позже."
+                    font.pixelSize: Theme.fontCaption
+                    font.family: Theme.fontFamily
+                    color: Theme.textMuted
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+                TagPicker {
+                    id: tagPicker
+                    objectName: "editorTags"
+                    onSelectedIdsChanged: taskEditorDialog._draftChanged()
+                    Layout.fillWidth: true
+                    availableTags: taskEditorDialog.vm ? taskEditorDialog.vm.availableTags : []
+                    onCreateRequested: name => {
+                        var result = taskEditorDialog.vm.createTag(name)
+                        handleCreated(result)
+                    }
+                }
+
+                // ---- предупреждение о повторяющемся событии ----
+                RowLayout {
+                    visible: taskEditorDialog.recurringInstance
+                    spacing: Theme.spacingSm
+                    Layout.fillWidth: true
+
+                    AppIcon { name: "info"; size: 15; color: Theme.warningText }
+                    Label {
+                        text: "Это экземпляр повторяющегося события Google Calendar: "
+                              + "снять дату или перенести его нельзя."
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontFamily
+                        color: Theme.warningText
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+
+                RowLayout {
+                    visible: taskEditorDialog.isEdit && taskEditorDialog.linkedTask
+                             && !taskEditorDialog.recurringInstance && !taskEditorDialog.seriesOccurrence
+                    spacing: Theme.spacingSm
+                    Layout.fillWidth: true
+
+                    AppIcon { name: "info"; size: 15; color: Theme.warningText }
+                    Label {
+                        text: "Эта задача связана с Google Calendar. Для повторения создайте новую серию."
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontFamily
+                        color: Theme.warningText
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+
+                // ---- активное удалённое разделение серии (Phase 3.2B3C1) ----
+                RowLayout {
+                    visible: taskEditorDialog.remoteSplitPending
+                    spacing: Theme.spacingSm
+                    Layout.fillWidth: true
+
+                    AppIcon { name: "repeat"; size: 15; color: Theme.warningText }
+                    Label {
+                        text: "Для серии выполняется разделение «этот и будущие» ("
+                              + taskEditorDialog.remoteSplitStatusText + "). "
+                              + "Правка определения серии и расписаний будущих "
+                              + "экземпляров временно заблокирована."
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontFamily
+                        color: Theme.warningText
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+
+                RowLayout {
+                    visible: taskEditorDialog.remoteSplitRole !== ""
+                    spacing: Theme.spacingSm
+                    Layout.fillWidth: true
+
+                    Badge {
+                        objectName: "remoteSplitRoleBadge"
+                        text: taskEditorDialog.remoteSplitRole === "source"
+                              ? "Исходная серия разделения"
+                              : "Серия-преемник разделения"
+                        bg: Theme.accentSoft
+                        fg: Theme.accent
+                    }
+                    Item { Layout.fillWidth: true }
+                }
             }
         }
 
-        // ---- предупреждение о повторяющемся событии ----
-        RowLayout {
-            visible: taskEditorDialog.recurringInstance
-            spacing: Theme.spacingSm
-            Layout.fillWidth: true
-
-            AppIcon { name: "info"; size: 15; color: Theme.warningText }
-            Label {
-                text: "Это экземпляр повторяющегося события Google Calendar: "
-                      + "снять дату или перенести его нельзя."
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.warningText
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
-        }
-
-        RowLayout {
-            visible: taskEditorDialog.isEdit && taskEditorDialog.linkedTask
-                     && !taskEditorDialog.recurringInstance && !taskEditorDialog.seriesOccurrence
-            spacing: Theme.spacingSm
-            Layout.fillWidth: true
-
-            AppIcon { name: "info"; size: 15; color: Theme.warningText }
-            Label {
-                text: "Эта обычная задача связана с Google Calendar. В Phase 3.2A "
-                      + "её нельзя преобразовать в локальную повторяющуюся серию."
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.warningText
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
-        }
-
-        // ---- активное удалённое разделение серии (Phase 3.2B3C1) ----
-        RowLayout {
-            visible: taskEditorDialog.remoteSplitPending
-            spacing: Theme.spacingSm
-            Layout.fillWidth: true
-
-            AppIcon { name: "repeat"; size: 15; color: Theme.warningText }
-            Label {
-                text: "Для серии выполняется разделение «этот и будущие» ("
-                      + taskEditorDialog.remoteSplitStatusText + "). "
-                      + "Правка определения серии и расписаний будущих "
-                      + "экземпляров временно заблокирована."
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamily
-                color: Theme.warningText
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
-        }
-
-        RowLayout {
-            visible: taskEditorDialog.remoteSplitRole !== ""
-            spacing: Theme.spacingSm
-            Layout.fillWidth: true
-
-            Badge {
-                objectName: "remoteSplitRoleBadge"
-                text: taskEditorDialog.remoteSplitRole === "source"
-                      ? "Исходная серия разделения"
-                      : "Серия-преемник разделения"
-                bg: Theme.accentSoft
-                fg: Theme.accent
-            }
-            Item { Layout.fillWidth: true }
-        }
-
-        // ---- инлайн-ошибка валидации ----
+        // Ошибка видна даже в нижней части длинной формы.
         Rectangle {
             visible: errorLabel.text.length > 0
             Layout.fillWidth: true
@@ -1140,17 +1241,22 @@ Dialog {
 
             Label {
                 id: errorLabel
+                objectName: "editorValidationError"
+                Accessible.role: Accessible.AlertMessage
+                textFormat: Text.PlainText
                 anchors.fill: parent
                 anchors.margins: Theme.spacingSm
-                text: taskEditorDialog.vm ? taskEditorDialog.vm.editorError : ""
+                text: taskEditorDialog.inputError || (taskEditorDialog.vm ? taskEditorDialog.vm.editorError : "")
                 font.pixelSize: Theme.fontCaption
                 font.family: Theme.fontFamily
                 color: Theme.danger
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                ToolTip.visible: truncated && errorHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: errorHover }
                 verticalAlignment: Text.AlignVCenter
-            }
-        }
-
             }
         }
 
@@ -1158,8 +1264,6 @@ Dialog {
         RowLayout {
             spacing: Theme.spacingSm
             Layout.fillWidth: true
-            Layout.topMargin: Theme.spacingXs
-
             AppButton {
                 visible: taskEditorDialog.isEdit && !taskEditorDialog.seriesOccurrence
                 text: "Удалить"
@@ -1183,8 +1287,9 @@ Dialog {
                     "Остановить серию с этого экземпляра или удалить всю серию"
                 onClicked: seriesMenu.open()
 
-                Menu {
+                AppMenu {
                     id: seriesMenu
+                    width: 354
                     y: parent.height
                     MenuItem {
                         text: "Удалить только этот экземпляр…"
@@ -1240,11 +1345,12 @@ Dialog {
             }
             Item { Layout.fillWidth: true }
             AppButton {
-                text: "Отмена"
+                text: "Закрыть"
                 variant: "ghost"
                 onClicked: taskEditorDialog.close()
             }
             AppButton {
+                objectName: "editorSubmit"
                 text: taskEditorDialog.isEdit ? "Сохранить" : "Создать"
                 variant: "primary"
                 iconName: taskEditorDialog.isEdit ? "check" : "plus"

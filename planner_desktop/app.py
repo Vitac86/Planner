@@ -17,10 +17,14 @@ def main() -> int:
     QQuickStyle.setStyle("Material")  # светлая тема задаётся в Main.qml
     app = QGuiApplication(sys.argv)
     app.setApplicationName("Planner Desktop (experimental)")
+    app.setApplicationDisplayName("Planner")
     app.setOrganizationName("Planner")
 
     window = MainWindow()
     window.show()
+    # Release QML bindings after auto-sync stops and drafts are flushed,
+    # while their Python context objects are still alive.
+    app.aboutToQuit.connect(window.engine.deleteLater)
     return app.exec()
 
 

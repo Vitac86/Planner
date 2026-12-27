@@ -13,6 +13,7 @@ Item {
     id: page
 
     readonly property string layoutMode: uiVm.layoutModeFor(width)
+    readonly property var selectedIds: historyVm.selectedUids
     readonly property bool compact: layoutMode === "compact"
     property var focusReturnItem: null
 
@@ -64,7 +65,7 @@ Item {
             title: "История"
             subtitle: historyVm.totalCount > 0
                       ? (historyVm.totalCount + " выполнено за выбранный период")
-                      : "Журнал выполненных задач · только локально"
+                      : "Выполненные задачи и ежедневные дела"
             Layout.fillWidth: true
             stackActions: page.compact
 
@@ -149,7 +150,7 @@ Item {
                             required property var modelData
                             readonly property bool selected:
                                 !modelData.isDaily
-                                && historyVm.isTaskSelected(modelData.uid)
+                                && page.selectedIds.indexOf(modelData.uid) >= 0
                             readonly property bool keyboardFocusWithin:
                                 entry.activeFocus || editAction.activeFocus
                                 || duplicateAction.activeFocus
@@ -258,6 +259,7 @@ Item {
 
                                     Label {
                                         text: entry.modelData.title
+                                        textFormat: Text.PlainText
                                         font.pixelSize: Theme.fontBody
                                         font.family: Theme.fontFamily
                                         font.weight: Font.Medium
@@ -270,6 +272,7 @@ Item {
                                         visible: entry.modelData.notes.length > 0
                                         Label {
                                             text: entry.modelData.notes
+                                            textFormat: Text.PlainText
                                             font.pixelSize: Theme.fontCaption
                                             font.family: Theme.fontFamily
                                             color: Theme.textMuted
@@ -425,8 +428,7 @@ Item {
     ConfirmDialog {
         id: confirmDeleteDialog
         headerText: "Удалить задачу?"
-        message: "Задача будет помечена удалённой; если её событие уже есть "
-                 + "в календаре, удаление события встанет в очередь синка."
+        message: "Связанное событие в Google Calendar также удалится при синхронизации."
         onConfirmed: uid => historyVm.deleteTask(uid)
         onClosed: page.restoreFocus()
     }

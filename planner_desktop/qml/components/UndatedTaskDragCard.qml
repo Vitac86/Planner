@@ -19,8 +19,7 @@ Rectangle {
     signal dragFinished()
     signal dragCanceled()
 
-    implicitHeight: (task.notes && task.notes.length > 0)
-                    || (task.tags && task.tags.length > 0) ? 86 : 62
+    implicitHeight: Math.max(62, details.implicitHeight + 2 * Theme.spacingSm)
     radius: Theme.radiusMedium
     color: selected ? Theme.accentSoft : cardHover.hovered ? Theme.surfaceHover : Theme.surface
     border.color: selected ? Theme.accent : Theme.border
@@ -39,6 +38,7 @@ Rectangle {
             color: Theme.priorityColor(card.task.priority || 0)
         }
         ColumnLayout {
+            id: details
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             spacing: 3
@@ -143,9 +143,9 @@ Rectangle {
         }
     }
 
-    Keys.onReturnPressed: card.selectedRequested(card.task.uid)
-    Keys.onEnterPressed: card.selectedRequested(card.task.uid)
-    Keys.onSpacePressed: card.selectedRequested(card.task.uid)
+    Keys.onReturnPressed: card.selectionRequested(card.task.uid, false, false)
+    Keys.onEnterPressed: card.selectionRequested(card.task.uid, false, false)
+    Keys.onSpacePressed: card.selectionRequested(card.task.uid, false, false)
     Accessible.role: Accessible.Button
     Accessible.name: (task.title || "Задача без даты") + ", без даты"
     Accessible.description: "Enter — открыть; перетащите в календарь или используйте редактор"

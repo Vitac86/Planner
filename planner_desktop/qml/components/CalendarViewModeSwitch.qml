@@ -26,7 +26,7 @@ Item {
         onSelected: value => control.selected(value)
     }
 
-    ComboBox {
+    AppComboBox {
         id: combo
         visible: control.compact
         anchors.fill: parent

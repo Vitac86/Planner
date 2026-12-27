@@ -8,6 +8,7 @@ ColumnLayout {
     id: panel
     property var vm
     property var settingsModel
+    signal seriesRequested()
     visible: !!vm && vm.hasErrors
     spacing: Theme.spacingMd
 
@@ -136,13 +137,16 @@ ColumnLayout {
     }
 
     Label {
-        text: "Ошибки повторяющихся серий и их экземпляров разбираются "
-              + "в соответствующих разделах настроек. Удаления в Google остаются в очереди, "
-              + "пока не завершатся безопасно."
+        text: "Удаления в Google остаются в очереди до успешной отправки."
         font.pixelSize: Theme.fontCaption
         font.family: Theme.fontFamily
         color: Theme.textMuted
         wrapMode: Text.WordWrap
         Layout.fillWidth: true
+    }
+    AppButton {
+        text: "Проверить повторы"
+        iconName: "repeat"
+        onClicked: panel.seriesRequested()
     }
 }

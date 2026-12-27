@@ -112,3 +112,18 @@ def test_keyboard_move_resize_convert_and_unschedule():
     assert vm.unscheduleSelected()
     assert service.get_task(task.uid).start is None
     assert vm.selectedUid == task.uid
+
+
+def test_release_outside_calendar_does_not_move_task_or_keep_old_preview():
+    vm, service, _, task = make_vm()
+    assert vm.beginDrag(task.uid, "timed_grid")
+    vm.updateDragPointer("timed_grid", 350, 180, 700, 1020, False)
+    assert vm.dropPreviewGeometry["visible"]
+    vm.updateDragPointer("outside", 0, 0, 0, 0, False)
+    assert vm.dropPreviewGeometry == {"visible": False}
+    assert not vm.commitDrop()
+    assert not vm.dragging
+    assert service.get_task(task.uid).start == START
+    assert vm.beginResize(task.uid, "end")
+    assert not vm.commitResize()
+    assert not vm.resizing

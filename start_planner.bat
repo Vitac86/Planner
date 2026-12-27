@@ -1,79 +1,55 @@
 @echo off
-setlocal EnableExtensions
-
-rem ---------------------------------------------------------------------------
-rem Planner (PySide6 + QML) launcher.
-rem Double-click this file in Explorer to start the application.
-rem Interpreter order: .venv\Scripts\python.exe -> py -3 -> python
-rem ---------------------------------------------------------------------------
-
-rem UTF-8 console + interpreter I/O so Cyrillic output renders correctly.
+setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul 2>&1
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
-rem Always operate relative to this script, never a hard-coded path.
-cd /d "%~dp0" || (
-  echo [ERROR] Cannot change directory to "%~dp0".
+pushd "%~dp0" || (
+  echo Не удалось открыть папку Planner. Распакуйте проект в доступную папку.
   pause
   exit /b 1
 )
 
-set "APP=%~dp0run_desktop.py"
-if not exist "%APP%" (
-  echo [ERROR] run_desktop.py not found next to this launcher:
-  echo         "%APP%"
-  pause
-  exit /b 1
+if not exist "run_desktop.py" (
+  echo Рядом с этим файлом нет run_desktop.py. Распакуйте весь проект.
+  goto :failed
 )
 
-rem --- 1) project virtual environment (preferred) ----------------------------
+rem Prefer the project environment. Never install packages during startup.
 set "PY="
-if exist "%~dp0.venv\Scripts\python.exe" set "PY="%~dp0.venv\Scripts\python.exe""
-if not defined PY if exist "%~dp0venv\Scripts\python.exe" set "PY="%~dp0venv\Scripts\python.exe""
-
-rem --- 2) py launcher --------------------------------------------------------
+if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"
+if not defined PY if exist "venv\Scripts\python.exe" set "PY=venv\Scripts\python.exe"
 if not defined PY (
-  py -3 -c "import sys" >nul 2>&1 && set "PY=py -3"
+  py -3 -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1 && set "PY=py -3"
+)
+if not defined PY (
+  python -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1 && set "PY=python"
 )
 
-rem --- 3) python on PATH -----------------------------------------------------
-if not defined PY (
-  python -c "import sys" >nul 2>&1 && set "PY=python"
-)
+if not defined PY goto :needPython
+%PY% -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1
+if errorlevel 1 goto :needPython
 
-if not defined PY (
-  echo [ERROR] Python 3 not found.
-  echo         Install Python 3.11+ from https://www.python.org/downloads/
-  echo         or create a virtual environment in this folder:
-  echo             python -m venv .venv
-  echo             .venv\Scripts\python.exe -m pip install -r requirements.txt
-  pause
-  exit /b 1
-)
-
-rem --- dependency check (fast import probe, never reinstalls) ----------------
-%PY% -c "import PySide6" >nul 2>&1
+%PY% -c "from PySide6 import QtQml, QtQuick, QtQuickControls2" >nul 2>&1
 if errorlevel 1 (
-  echo [ERROR] PySide6 is not installed for the selected interpreter:
-  %PY% -c "import sys; print('        ' + sys.executable)" 2>nul
-  echo.
-  echo         Install the dependencies with:
-  echo             python -m pip install -r requirements.txt
-  echo.
-  pause
-  exit /b 1
+  echo Не удалось загрузить PySide6. Для установки зависимостей откройте setup_planner.bat.
+  goto :failed
 )
 
-rem --- launch (attached, so startup errors stay visible) ---------------------
-%PY% -u "%APP%" %*
+%PY% -u "run_desktop.py" %*
 set "RC=%ERRORLEVEL%"
-
-rem Pause only on failure; a clean exit closes the window silently.
 if not "%RC%"=="0" (
-  echo.
-  echo [ERROR] Planner exited with code %RC%.
+  echo Planner завершился с кодом %RC%. Если отсутствуют зависимости, откройте setup_planner.bat.
   pause
 )
-
+popd
 endlocal & exit /b %RC%
+
+:needPython
+echo Нужен Python 3.11 или новее. Установите его с https://www.python.org/downloads/
+echo Затем откройте setup_planner.bat.
+
+:failed
+popd
+pause
+exit /b 1

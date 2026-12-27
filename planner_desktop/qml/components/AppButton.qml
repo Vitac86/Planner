@@ -23,8 +23,8 @@ Button {
     font.pixelSize: Theme.fontBody
     font.family: Theme.fontFamily
     font.weight: _solid ? Font.DemiBold : Font.Medium
-    leftPadding: 15
-    rightPadding: 15
+    leftPadding: text.length ? 14 : 10
+    rightPadding: leftPadding
     topPadding: 9
     bottomPadding: 9
 
@@ -42,6 +42,7 @@ Button {
             Layout.alignment: Qt.AlignVCenter
         }
         Label {
+            visible: control.loading || control.text.length > 0
             text: control.loading ? "…" : control.text
             font: control.font
             color: control._fg

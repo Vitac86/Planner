@@ -17,7 +17,8 @@ Item {
     property bool actionsEnabled: true
 
     signal daySelected(int dayIndex)
-    signal eventSelected(string uid)
+    signal eventSelected(string uid, string dateText)
+    signal dayOverviewRequested(int dayIndex)
     signal eventEditRequested(string uid)
     signal dragStarted(string uid, string sourceKind)
     signal dragPointer(string uid, real x, real y, bool shift)
@@ -95,10 +96,12 @@ Item {
                         height: lane.headerHeight
                         color: dayLane.modelData.isSelected ? Theme.accentSoft
                              : dayHeaderHover.hovered ? Theme.surfaceHover : Theme.surface
-                        border.color: dayLane.modelData.isToday ? Theme.accent
-                                     : dayLane.modelData.isSelected
-                                       ? Theme.accentSoftBorder : Theme.border
-                        border.width: dayLane.modelData.isToday ? 2 : 1
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: dayLane.modelData.isSelected ? 2 : 1
+                            color: dayLane.modelData.isSelected ? Theme.accent : Theme.border
+                        }
 
                         Column {
                             anchors.centerIn: parent
@@ -189,6 +192,10 @@ Item {
                                            ? Theme.danger : Theme.warningText
                                 }
                             }
+                            HoverHandler { id: chipHover; cursorShape: Qt.PointingHandCursor }
+                            ToolTip.visible: chipHover.hovered && !chip.dragActivated
+                            ToolTip.delay: 450
+                            ToolTip.text: chip.eventData.title
                             MouseArea {
                                 id: chipMouse
                                 anchors.fill: parent
@@ -237,14 +244,14 @@ Item {
                                 }
                                 onClicked: if (!chip.suppressClick) {
                                     chip.forceActiveFocus()
-                                    lane.eventSelected(chip.eventData.uid)
+                                    lane.eventSelected(chip.eventData.uid, dayLane.modelData.dateText)
                                 }
                                 onDoubleClicked: if (!chip.suppressClick)
                                     lane.eventEditRequested(chip.eventData.uid)
                             }
                             Keys.onReturnPressed: lane.eventEditRequested(chip.eventData.uid)
                             Keys.onEnterPressed: lane.eventEditRequested(chip.eventData.uid)
-                            Keys.onSpacePressed: lane.eventSelected(chip.eventData.uid)
+                            Keys.onSpacePressed: lane.eventSelected(chip.eventData.uid, dayLane.modelData.dateText)
                             Accessible.role: Accessible.Button
                             Accessible.name: chip.eventData.title
                             Accessible.description: chip.eventData.accessibleDescription
@@ -258,12 +265,20 @@ Item {
                         y: lane.headerHeight + 6 + lane.maxVisibleEvents * 30
                         width: dayLane.width - 14
                         height: 24
-                        text: "ещё " + (dayLane.modelData.allDayEvents.length - lane.maxVisibleEvents)
+                        text: "Ещё " + (dayLane.modelData.allDayEvents.length - lane.maxVisibleEvents)
                         font.pixelSize: Theme.fontCaption
                         font.family: Theme.fontFamily
                         font.weight: Font.DemiBold
                         color: Theme.accent
                         verticalAlignment: Text.AlignVCenter
+                        objectName: "calendarMore_" + dayLane.modelData.dateText
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: "Все задачи на " + dayLane.modelData.shortDate
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: lane.dayOverviewRequested(dayLane.modelData.dayIndex) }
+                        Keys.onReturnPressed: lane.dayOverviewRequested(dayLane.modelData.dayIndex)
+                        Keys.onSpacePressed: lane.dayOverviewRequested(dayLane.modelData.dayIndex)
                     }
 
                     Rectangle {

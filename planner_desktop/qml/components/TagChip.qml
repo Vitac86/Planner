@@ -34,6 +34,8 @@ Rectangle {
         spacing: Theme.spacingXs
         Label {
             text: chip.name
+            textFormat: Text.PlainText
+            Layout.maximumWidth: chip.compact ? 130 : 192
             font.pixelSize: Theme.fontCaption
             font.family: Theme.fontFamily
             font.weight: Font.Medium

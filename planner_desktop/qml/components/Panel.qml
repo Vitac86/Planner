@@ -29,7 +29,7 @@ Item {
         border.color: panel.borderColor
         border.width: panel.borderWidth
 
-        layer.enabled: true
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.shadowColor

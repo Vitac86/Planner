@@ -95,7 +95,8 @@ class SearchViewModel(TaskActionsViewModel):
         rows: List[Dict[str, Any]] = []
         for match in self._matches:
             row = task_to_row(match.task, pending)
-            occurrence = self.editorDataFor(match.task.uid)
+            occurrence = self.editorDataFor(match.task.uid) if match.task.is_series_occurrence else {}
+            row["dateLabel"] = match.task.start.strftime("%d.%m.%Y") if match.task.start else ""
             row.update({
                 "rank": match.rank,
                 "matchedFields": list(match.matched_fields),

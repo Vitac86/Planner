@@ -49,7 +49,7 @@ Dialog {
         color: Theme.surface
         border.color: Theme.border
         border.width: 1
-        layer.enabled: true
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.shadowColor
@@ -68,6 +68,10 @@ Dialog {
     }
     function dialogRefresh() { dailyVm.refresh() }
 
+    function openCreate() {
+        openList()
+        startCreate()
+    }
     function startCreate() {
         editUid = ""
         titleField.text = ""
@@ -99,6 +103,14 @@ Dialog {
     }
     function toggleDay(i) { editMask = editMask ^ (1 << i) }
 
+    ConfirmDialog {
+        id: deleteHabit
+        objectName: "confirmDeleteHabit"
+        headerText: "Удалить привычку?"
+        message: "Отменить удаление нельзя. Если нужен перерыв, отключите привычку в списке."
+        onConfirmed: uid => dailyVm.remove(uid)
+    }
+
     contentItem: ColumnLayout {
         spacing: Theme.spacingMd
 
@@ -114,7 +126,7 @@ Dialog {
             }
             Label {
                 text: dialog.editing
-                      ? (dialog.editUid ? "Редактировать ежедневную" : "Новая ежедневная задача")
+                      ? (dialog.editUid ? "Изменить привычку" : "Новая привычка")
                       : "Ежедневные задачи"
                 font.pixelSize: Theme.fontTitle
                 font.family: Theme.fontFamily
@@ -166,6 +178,7 @@ Dialog {
                         spacing: Theme.spacingSm
 
                         Switch {
+                            Accessible.name: modelData.title
                             checked: modelData.enabled
                             onToggled: dailyVm.setEnabled(modelData.uid, checked)
                         }
@@ -174,6 +187,7 @@ Dialog {
                             Layout.fillWidth: true
                             Label {
                                 text: modelData.title
+                                textFormat: Text.PlainText
                                 font.pixelSize: Theme.fontBody
                                 font.family: Theme.fontFamily
                                 font.weight: Font.Medium
@@ -199,7 +213,8 @@ Dialog {
                         IconButton {
                             iconName: "trash"; tip: "Удалить"
                             hoverGlyphColor: Theme.danger; hoverBg: Theme.dangerSoft
-                            onClicked: dailyVm.remove(modelData.uid)
+                            objectName: "removeHabit_" + modelData.uid
+                            onClicked: deleteHabit.openFor(modelData.uid)
                         }
                     }
                 }
@@ -207,7 +222,7 @@ Dialog {
 
             EmptyState {
                 visible: dailyVm.count === 0
-                glyph: "🔁"
+                iconName: "repeat"
                 text: "Ежедневных задач пока нет"
                 hint: "Добавьте повторяющийся пункт — он будет появляться на «Сегодня»"
                 Layout.fillWidth: true
@@ -235,6 +250,7 @@ Dialog {
 
             AppTextField {
                 id: titleField
+                objectName: "dailyHabitTitle"
                 placeholderText: "Название (напр. «Зарядка»)"
                 Layout.fillWidth: true
                 onAccepted: dialog.submitEditor()
@@ -266,7 +282,22 @@ Dialog {
                         radius: Theme.radiusSmall
                         color: on ? Theme.accent : Theme.surface
                         border.color: on ? Theme.accent : Theme.border
-                        border.width: 1
+                        border.width: activeFocus ? 2 : 1
+                        activeFocusOnTab: true
+                        Accessible.name: dialog._weekdayLabels[index]
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.checked: on
+                        Accessible.onPressAction: dialog.toggleDay(index)
+                        Keys.onSpacePressed: dialog.toggleDay(index)
+                        Keys.onReturnPressed: dialog.toggleDay(index)
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: -3
+                            radius: parent.radius + 2
+                            visible: parent.activeFocus
+                            color: "transparent"
+                            border.color: Theme.accent
+                        }
                         Behavior on color { ColorAnimation { duration: 90 } }
                         Label {
                             anchors.centerIn: parent

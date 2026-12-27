@@ -30,7 +30,7 @@ Flow {
                 bar.enabled && (modelData.id !== "plus_hour" || bar.plusHourEnabled)
 
             implicitHeight: 30
-            implicitWidth: chipLabel.implicitWidth + 24
+            implicitWidth: chipLabel.implicitWidth + 16
             radius: Theme.radiusPill
             color: chipHover.hovered && chipEnabled
                    ? Theme.accentSoft : Theme.surface

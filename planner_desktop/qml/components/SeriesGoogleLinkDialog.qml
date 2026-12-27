@@ -180,8 +180,9 @@ Dialog {
                 enabled: dialog.vm && !dialog.vm.busy
                 onClicked: linkMenu.open()
 
-                Menu {
+                AppMenu {
                     id: linkMenu
+                    width: 356
                     y: parent.height
                     MenuItem {
                         text: "Отключить и оставить серию Google"

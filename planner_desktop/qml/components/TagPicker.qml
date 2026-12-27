@@ -9,6 +9,8 @@ ColumnLayout {
     property var availableTags: []
     property var selectedIds: []
     property string validationError: ""
+    readonly property bool pickerOpen: existingCombo.popup.visible
+    readonly property var choices: availableTags.filter(tag => !contains(tag.id))
     signal createRequested(string name)
 
     spacing: Theme.spacingSm
@@ -24,6 +26,7 @@ ColumnLayout {
     function add(tagId) {
         tagId = Number(tagId)
         if (contains(tagId)) return
+        validationError = ""
         var next = selectedIds.slice()
         next.push(tagId)
         selectedIds = next
@@ -50,17 +53,65 @@ ColumnLayout {
         }
     }
 
-    Label {
-        text: "Теги"
-        font.pixelSize: Theme.fontCaption
-        font.family: Theme.fontFamily
-        font.weight: Font.DemiBold
-        color: Theme.textMuted
-        Accessible.role: Accessible.StaticText
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.spacingSm
+
+        Label {
+            text: "Теги"
+            font.pixelSize: Theme.fontCaption + 1
+            font.family: Theme.fontFamily
+            font.weight: Font.Medium
+            color: Theme.textSecondary
+            Layout.preferredWidth: 100
+            ToolTip.visible: hover.hovered
+            ToolTip.text: "Теги остаются в Planner и не отправляются в Google Calendar."
+            HoverHandler { id: hover }
+        }
+
+        AppComboBox {
+            id: existingCombo
+            objectName: "availableTagPicker"
+            visible: picker.choices.length > 0
+            Layout.preferredWidth: 180
+            implicitHeight: 36
+            model: picker.choices
+            textRole: "name"
+            displayText: "Выбрать тег"
+            font.pixelSize: Theme.fontBody
+            font.family: Theme.fontFamily
+            leftPadding: 12
+            Accessible.name: "Выбрать существующий тег"
+            onActivated: index => {
+                var item = picker.choices[index]
+                if (item) picker.add(item.id)
+            }
+        }
+        AppTextField {
+            id: newTagField
+            objectName: "newTagName"
+            Layout.fillWidth: true
+            placeholderText: "Новый тег · Enter"
+            Accessible.name: "Название нового тега"
+            rightPadding: 36
+            onTextEdited: picker.validationError = ""
+            onAccepted: if (text.trim().length > 0) picker.createRequested(text)
+            IconButton {
+                iconName: "plus"
+                glyphColor: Theme.accent
+                tip: "Создать и добавить тег (Enter)"
+                anchors.right: parent.right
+                anchors.rightMargin: 3
+                anchors.verticalCenter: parent.verticalCenter
+                enabled: newTagField.text.trim().length > 0
+                onClicked: picker.createRequested(newTagField.text)
+            }
+        }
     }
 
     Flow {
         Layout.fillWidth: true
+        Layout.leftMargin: 100 + Theme.spacingSm
         spacing: Theme.spacingXs
         visible: picker.selectedIds.length > 0
         Repeater {
@@ -68,53 +119,11 @@ ColumnLayout {
             delegate: TagChip {
                 required property var modelData
                 readonly property var tagData: picker.tagForId(modelData)
-                visible: tagData !== null
-                name: tagData ? tagData.name : ""
+                // A tag deleted while a draft was closed must remain removable.
+                name: tagData ? tagData.name : "Удалённый тег"
                 removable: true
                 onRemoveRequested: picker.remove(modelData)
             }
-        }
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.spacingSm
-        ComboBox {
-            id: existingCombo
-            Layout.fillWidth: true
-            model: picker.availableTags
-            textRole: "name"
-            Accessible.name: "Выбрать существующий тег"
-        }
-        AppButton {
-            text: "Добавить"
-            variant: "secondary"
-            enabled: existingCombo.currentIndex >= 0
-            Accessible.name: "Добавить выбранный тег к задаче"
-            onClicked: {
-                var item = picker.availableTags[existingCombo.currentIndex]
-                if (item) picker.add(item.id)
-            }
-        }
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.spacingSm
-        AppTextField {
-            id: newTagField
-            Layout.fillWidth: true
-            placeholderText: "Новый локальный тег"
-            Accessible.name: "Название нового тега"
-            onAccepted: if (text.trim().length > 0) picker.createRequested(text)
-        }
-        AppButton {
-            text: "Создать"
-            iconName: "plus"
-            variant: "secondary"
-            enabled: newTagField.text.trim().length > 0
-            Accessible.name: "Создать и назначить новый тег"
-            onClicked: picker.createRequested(newTagField.text)
         }
     }
 
@@ -127,13 +136,5 @@ ColumnLayout {
         wrapMode: Text.WordWrap
         Layout.fillWidth: true
         Accessible.role: Accessible.AlertMessage
-    }
-    Label {
-        text: "Теги остаются только в Planner и не отправляются в Google Calendar."
-        color: Theme.textMuted
-        font.pixelSize: Theme.fontCaption
-        font.family: Theme.fontFamily
-        wrapMode: Text.WordWrap
-        Layout.fillWidth: true
     }
 }

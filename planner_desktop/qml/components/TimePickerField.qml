@@ -6,10 +6,8 @@ import QtQuick.Effects
 
 import "../theme"
 
-// Поле времени: клавиатурный ввод «ЧЧ:ММ» с валидатором (невалидную строку
-// нельзя «зафиксировать» — на потере фокуса поле откатывается к последнему
-// валидному значению) плюс выпадающий список получасов для выбора мышью.
-// Финальная проверка всё равно за Python-валидацией формы.
+// Не подменяем недописанное время последним значением при смене фокуса.
+// Enter передаёт его форме для проверки в Python, как кнопка сохранения.
 Item {
     id: field
 
@@ -17,7 +15,10 @@ Item {
     property string placeholder: "ЧЧ:ММ"
     signal accepted()
 
-    property string _lastValid: ""
+    readonly property bool validTime: input.acceptableInput
+    readonly property bool pickerOpen: popup.visible
+
+    function focusInput() { input.forceActiveFocus() }
 
     implicitWidth: 132
     implicitHeight: 38
@@ -25,6 +26,10 @@ Item {
     function openPicker() {
         var idx = _indexForText(input.text)
         input.forceActiveFocus()
+        var top = field.mapToItem(null, 0, 0).y
+        var room = field.Window.window.height - top - field.height
+        popup.y = room < popup.height + 12 && top > popup.height + 12
+                  ? -popup.height - 4 : field.height + 4
         popup.open()
         timeList.currentIndex = idx
         Qt.callLater(function() {
@@ -86,19 +91,10 @@ Item {
         }
 
         onTextChanged: {
-            if (acceptableInput) {
-                field._lastValid = text
-                if (popup.visible) {
-                    timeList.currentIndex = field._indexForText(text)
-                    timeList.positionViewAtIndex(timeList.currentIndex,
-                                                 ListView.Contain)
-                }
+            if (acceptableInput && popup.visible) {
+                timeList.currentIndex = field._indexForText(text)
+                timeList.positionViewAtIndex(timeList.currentIndex, ListView.Contain)
             }
-        }
-        onEditingFinished: {
-            // Недопечатанное время не «застревает»: откат к валидному.
-            if (text.length > 0 && !acceptableInput)
-                text = field._lastValid
         }
         onAccepted: field.accepted()
         Keys.priority: Keys.BeforeItem
@@ -114,6 +110,10 @@ Item {
                            || event.key === Qt.Key_Enter)) {
                 field._acceptCurrent()
                 event.accepted = true
+            } else if (!input.acceptableInput
+                       && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                field.accepted()
+                event.accepted = true
             } else if (popup.visible && event.key === Qt.Key_Escape) {
                 popup.close()
                 event.accepted = true
@@ -123,7 +123,8 @@ Item {
         background: Rectangle {
             radius: Theme.radiusSmall
             color: input.enabled ? Theme.surface : Theme.surfaceMuted
-            border.color: (input.activeFocus || popup.visible) ? Theme.accent
+            border.color: input.text && !input.acceptableInput && !input.activeFocus ? Theme.danger
+                        : (input.activeFocus || popup.visible) ? Theme.accent
                         : input.hovered ? Theme.borderStrong : Theme.border
             border.width: (input.activeFocus || popup.visible) ? 1.6 : 1
             Behavior on border.color { ColorAnimation { duration: 100 } }
@@ -144,7 +145,7 @@ Item {
 
     Popup {
         id: popup
-        y: field.height + 4
+        margins: Theme.spacingSm
         width: field.width
         height: 232
         padding: 4
@@ -158,7 +159,7 @@ Item {
             color: Theme.surface
             border.color: Theme.border
             border.width: 1
-            layer.enabled: true
+            layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
             layer.effect: MultiEffect {
                 shadowEnabled: true
                 shadowColor: Theme.shadowColor
@@ -173,7 +174,7 @@ Item {
         contentItem: ListView {
             id: timeList
             clip: true
-            model: uiVm.timeOptions
+            model: uiVm ? uiVm.timeOptions : []
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
 

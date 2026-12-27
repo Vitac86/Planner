@@ -14,16 +14,23 @@ GridLayout {
 
     Panel {
         Layout.fillWidth: true
+        implicitHeight: localInfo.implicitHeight + 2 * Theme.spacingMd
         ColumnLayout {
+            id: localInfo
             anchors.fill: parent
             anchors.margins: Theme.spacingMd
             Label { text: "Planner"; font.weight: Font.DemiBold }
             Label {
+                textFormat: Text.PlainText
+                maximumLineCount: 4
+                elide: Text.ElideRight
                 text: comparison.localData.title || "—"
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
             Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
                 text: comparison.localData.schedule || ""
                 color: Theme.textSecondary
             }
@@ -31,16 +38,23 @@ GridLayout {
     }
     Panel {
         Layout.fillWidth: true
+        implicitHeight: googleInfo.implicitHeight + 2 * Theme.spacingMd
         ColumnLayout {
+            id: googleInfo
             anchors.fill: parent
             anchors.margins: Theme.spacingMd
             Label { text: "Google"; font.weight: Font.DemiBold }
             Label {
+                textFormat: Text.PlainText
+                maximumLineCount: 4
+                elide: Text.ElideRight
                 text: comparison.googleData.title || "—"
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
             Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
                 text: comparison.googleData.schedule || ""
                 color: Theme.textSecondary
             }

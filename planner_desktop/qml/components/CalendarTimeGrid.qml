@@ -23,9 +23,11 @@ Item {
     property var resizePreview: ({ visible: false })
 
     signal daySelected(int dayIndex)
-    signal eventSelected(string uid)
+    signal dayOverviewRequested(int dayIndex)
+    signal eventSelected(string uid, string dateText)
     signal eventEditRequested(string uid)
     signal emptyTimeSelected(string dateText, int minute)
+    signal emptyTimeActivated(string dateText, int minute)
     signal dragStarted(string uid, string sourceKind)
     signal dragTargetUpdated(string kind, real x, real y, real width,
                              real height, bool shift)
@@ -37,9 +39,9 @@ Item {
     signal resizeCanceled()
     signal interactionPointerObserved(real x, real y, bool shift)
 
-    readonly property real rulerWidth: compact ? 50 : 56
+    readonly property real rulerWidth: 66
     readonly property real hourHeight: compact ? 60 : 66
-    readonly property real minDayWidth: compact ? 250 : 112
+    readonly property real minDayWidth: 66
     readonly property real columnsViewportWidth: Math.max(0, width - rulerWidth)
     readonly property real columnsContentWidth:
         Math.max(columnsViewportWidth, days.length * minDayWidth)
@@ -60,6 +62,20 @@ Item {
             y - Math.min(110, timedFlick.height * 0.22)))
     }
 
+    function revealSelectedEvent() {
+        for (var day of days) {
+            if (!day.isSelected) continue
+            for (var event of day.timedEvents) {
+                if (event.uid !== selectedUid) continue
+                var top = event.topRatio * timedFlick.contentHeight
+                var bottom = top + event.heightRatio * timedFlick.contentHeight
+                if (top < timedFlick.contentY || bottom > timedFlick.contentY + timedFlick.height)
+                    scrollToMinute(event.startMinute)
+                return
+            }
+        }
+    }
+
     function ensureInitialScroll(force) {
         if (initialScrollApplied && !force)
             return
@@ -68,12 +84,18 @@ Item {
     }
 
     function updateInteractionPointer(x, y, shift) {
-        grid.pointerViewportY = y
+        grid.pointerViewportY = -1
         var contentX = timedFlick.contentX + x - grid.rulerWidth
-        if (y <= allDayLane.height) {
+        if (x < grid.rulerWidth || x > grid.width || y < allDayLane.headerHeight
+                || y > grid.height || y > allDayLane.height + timedFlick.contentHeight) {
+            grid.dragTargetUpdated("outside", 0, 0, 0, 0, shift)
+        } else if (y <= allDayLane.height) {
             grid.dragTargetUpdated("all_day_lane", contentX, 0,
                                    grid.columnsContentWidth, 1, shift)
         } else {
+            grid.pointerViewportX = x
+            grid.pointerViewportY = y
+            grid.pointerShift = shift
             var contentY = timedFlick.contentY + y - allDayLane.height
             grid.dragTargetUpdated("timed_grid", contentX, contentY,
                                    grid.columnsContentWidth,
@@ -82,8 +104,11 @@ Item {
         grid.interactionPointerObserved(x, y, shift)
     }
 
+    property real pointerViewportX: -1
     property real pointerViewportY: -1
-    readonly property real autoScrollEdge: 52
+    property bool pointerShift: false
+    property string resizeDate: ""
+    readonly property real autoScrollEdge: Math.min(52, timedFlick.height / 3)
     readonly property int autoScrollDirection:
         pointerViewportY >= 0 && pointerViewportY < allDayLane.height + autoScrollEdge
         ? -1
@@ -103,9 +128,19 @@ Item {
                         : grid.height - grid.autoScrollEdge
             var distance = Math.abs(grid.pointerViewportY - edgeY)
             var speed = Math.min(18, 4 + distance * 0.22)
-            var next = timedFlick.contentY + grid.autoScrollDirection * speed
+            var previous = timedFlick.contentY
+            var next = previous + grid.autoScrollDirection * speed
             timedFlick.contentY = Math.max(0, Math.min(
                 timedFlick.contentHeight - timedFlick.height, next))
+            if (timedFlick.contentY === previous) return
+            // Recompute the preview under a stationary pointer after scrolling.
+            if (grid.dragging)
+                grid.updateInteractionPointer(grid.pointerViewportX, grid.pointerViewportY,
+                                              grid.pointerShift)
+            else if (grid.resizing)
+                grid.resizeTargetUpdated(grid.resizeDate,
+                    grid.pointerViewportY - allDayLane.height + timedFlick.contentY,
+                    timedFlick.contentHeight, grid.pointerShift)
         }
     }
 
@@ -124,7 +159,12 @@ Item {
         horizontalOffset: timedFlick.contentX
         actionsEnabled: grid.actionsEnabled
         onDaySelected: index => grid.daySelected(index)
-        onEventSelected: uid => grid.eventSelected(uid)
+        maxVisibleEvents: grid.height < 280 ? 1 : 3
+        onDayOverviewRequested: index => grid.dayOverviewRequested(index)
+        onEventSelected: (uid, dateText) => {
+            grid.forceActiveFocus()
+            grid.eventSelected(uid, dateText)
+        }
         onEventEditRequested: uid => grid.eventEditRequested(uid)
         onDragStarted: (uid, sourceKind) => grid.dragStarted(uid, sourceKind)
         onDragPointer: (uid, x, y, shift) => grid.updateInteractionPointer(x, y, shift)
@@ -184,6 +224,29 @@ Item {
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
 
+            // Keep one hit area behind all columns. The first click can
+            // rebuild the day delegates before Qt delivers a double click.
+            MouseArea {
+                width: timedFlick.contentWidth
+                height: timedFlick.contentHeight
+                enabled: grid.actionsEnabled
+                function choose(mouse, activate) {
+                    var index = Math.floor(mouse.x / grid.dayColumnWidth)
+                    if (index < 0 || index >= grid.days.length) return
+                    var step = mouse.modifiers & Qt.ShiftModifier ? 5 : 15
+                    var raw = grid.visibleStartHour * 60 + mouse.y / grid.hourHeight * 60
+                    var minute = Math.min(grid.visibleEndHour * 60 - step,
+                                          Math.round(raw / step) * step)
+                    var dateText = grid.days[index].dateText
+                    if (activate)
+                        grid.emptyTimeActivated(dateText, minute)
+                    else
+                        grid.emptyTimeSelected(dateText, minute)
+                }
+                onClicked: mouse => choose(mouse, false)
+                onDoubleClicked: mouse => choose(mouse, true)
+            }
+
             Row {
                 width: grid.columnsContentWidth
                 height: timedFlick.contentHeight
@@ -200,19 +263,12 @@ Item {
                         visibleEndHour: grid.visibleEndHour
                         hourHeight: grid.hourHeight
                         actionsEnabled: grid.actionsEnabled
-                        onDaySelected: index => {
-                            grid.forceActiveFocus()
-                            grid.daySelected(index)
-                        }
                         onEventSelected: uid => {
                             grid.forceActiveFocus()
-                            grid.eventSelected(uid)
+                            grid.eventSelected(uid, modelData.dateText)
                         }
                         onEventEditRequested: uid => grid.eventEditRequested(uid)
-                        onEmptyTimeSelected: (dateText, minute) => {
-                            grid.selectedMinute = minute
-                            grid.emptyTimeSelected(dateText, minute)
-                        }
+                        selectedMinute: modelData.isSelected ? grid.selectedMinute : -1
                         onDragStarted: (uid, sourceKind) => grid.dragStarted(uid, sourceKind)
                         onDragPointer: function(uid, x, y, shift) {
                             var point = mapToItem(grid, x, y)
@@ -222,6 +278,8 @@ Item {
                         onDragCanceled: grid.dragCanceled()
                         onResizeStarted: (uid, edge) => grid.resizeStarted(uid, edge)
                         onResizePointer: (dateText, y, height, shift) => {
+                            grid.resizeDate = dateText
+                            grid.pointerShift = shift
                             grid.pointerViewportY = allDayLane.height + y
                                                     - timedFlick.contentY
                             grid.resizeTargetUpdated(dateText, y, height, shift)

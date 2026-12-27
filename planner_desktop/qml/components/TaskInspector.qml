@@ -111,13 +111,14 @@ Panel {
 
         // ---- название ----
         Label {
+            textFormat: Text.PlainText
             text: inspector.task ? inspector.task.title : ""
             font.pixelSize: Theme.fontTitle - 2
             font.family: Theme.fontFamily
             font.weight: Font.DemiBold
             font.strikeout: inspector._completed
             color: inspector._completed ? Theme.textMuted : Theme.textPrimary
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
 
@@ -177,6 +178,7 @@ Panel {
 
         // ---- заметки ----
         Label {
+            textFormat: Text.PlainText
             text: (inspector.task && inspector.task.notes.length > 0)
                   ? inspector.task.notes : "Без заметок"
             font.pixelSize: Theme.fontBody
@@ -184,7 +186,7 @@ Panel {
             color: (inspector.task && inspector.task.notes.length > 0)
                    ? Theme.textSecondary : Theme.textMuted
             font.italic: !(inspector.task && inspector.task.notes.length > 0)
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
 
@@ -319,10 +321,13 @@ Panel {
             Layout.fillWidth: true
             spacing: Theme.spacingXs + 2
 
-            readonly property int visibleChildrenCount: inspector.snoozeActions.length
+            readonly property var uniqueActions: inspector.snoozeActions.filter(
+                item => !inspector.taskPresets.some(preset => preset.id === item.id
+                    || (preset.id === "next_monday" && item.id === "next_week")))
+            readonly property int visibleChildrenCount: uniqueActions.length
 
             Repeater {
-                model: inspector.snoozeActions
+                model: snoozeFlow.uniqueActions
                 delegate: Rectangle {
                     id: snoozeChip
                     required property var modelData
@@ -407,7 +412,9 @@ Panel {
                 onClicked: inspector.editRequested(inspector._uid)
             }
             AppButton {
-                text: "Дублировать"
+                text: ""
+                ToolTip.visible: hovered
+                ToolTip.text: "Дублировать"
                 variant: "secondary"
                 iconName: "plus"
                 enabled: !inspector.busy
@@ -415,7 +422,10 @@ Panel {
                 onClicked: inspector.duplicateRequested(inspector._uid)
             }
             AppButton {
-                text: "Удалить"
+                text: ""
+                Accessible.name: "Удалить задачу"
+                ToolTip.visible: hovered
+                ToolTip.text: "Удалить"
                 variant: "ghost"
                 iconName: "trash"
                 enabled: !inspector.busy

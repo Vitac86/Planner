@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import date, datetime
+from itertools import groupby
 from pathlib import Path
 from typing import List, Optional, Union
 
@@ -435,10 +436,25 @@ class SQLiteTaskRepository:
     # ---- списки (тумбстоуны скрыты) ------------------------------------------
 
     def list_all(self) -> List[Task]:
+        # Read one consistent snapshot, without one tag lookup per task
+        # each time the agenda, search or week grid refreshes.
         rows = self._connection.execute(
-            "SELECT * FROM tasks WHERE deleted_at IS NULL ORDER BY id"
-        ).fetchall()
-        return [self._task_from_row(row) for row in rows]
+            """
+            SELECT tasks.*, tags.name AS tag_name
+            FROM tasks
+            LEFT JOIN task_tags ON task_tags.task_uid = tasks.uid
+            LEFT JOIN tags ON tags.id = task_tags.tag_id
+            WHERE tasks.deleted_at IS NULL
+            ORDER BY tasks.id, tags.normalized_name, tags.id
+            """
+        )
+        result = []
+        for _, group in groupby(rows, key=lambda row: row["id"]):
+            first = next(group)
+            names = [] if first["tag_name"] is None else [first["tag_name"]]
+            names.extend(row["tag_name"] for row in group if row["tag_name"] is not None)
+            result.append(_row_to_task(first, names))
+        return result
 
     def _task_from_row(self, row: sqlite3.Row) -> Task:
         tag_rows = self._connection.execute(

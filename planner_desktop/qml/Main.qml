@@ -17,7 +17,7 @@ ApplicationWindow {
     // Минимальный работоспособный размер задаёт Python (domain/layout.py).
     minimumWidth: uiVm.minWindowWidth
     minimumHeight: uiVm.minWindowHeight
-    title: "Planner"
+    title: sessionTimer.started ? sessionTimer.display + " · Planner" : "Planner"
 
     Material.theme: Material.Light
     Material.accent: Theme.accent
@@ -60,7 +60,7 @@ ApplicationWindow {
     readonly property bool anyDialogOpen:
         todayPage.dialogsOpen || calendarPage.dialogsOpen || historyPage.dialogsOpen
         || settingsPage.dialogsOpen || globalSearch.blocksWindow || syncErrorEditor.visible
-        || syncErrorDeleteDialog.visible
+        || syncErrorDeleteDialog.visible || shortcuts.visible
     function _allow(name) {
         return uiVm.allowShortcut(name, root._typingNow(), root.anyDialogOpen)
     }
@@ -129,7 +129,15 @@ ApplicationWindow {
 
             Sidebar {
                 Layout.fillHeight: true
+                collapsed: root.width < 1180
+                Layout.preferredWidth: implicitWidth
+                timerModel: sessionTimer
                 currentIndex: root.currentPage
+                onShortcutsRequested: shortcuts.open()
+                onFocusRequested: {
+                    root.currentPage = 0
+                    todayPage.revealTimer()
+                }
                 onPageSelected: index => root.currentPage = index
                 onSyncSettingsRequested: {
                     root.currentPage = 3
@@ -154,7 +162,7 @@ ApplicationWindow {
                     anchors.fill: parent
                     currentIndex: root.currentPage
 
-                    TodayPage { id: todayPage; objectName: "todayPage" }
+                    TodayPage { id: todayPage; objectName: "todayPage"; session: sessionTimer }
                     CalendarPage { id: calendarPage; objectName: "calendarPage" }
                     HistoryPage { id: historyPage; objectName: "historyPage" }
                     SettingsPage { id: settingsPage }
@@ -163,9 +171,28 @@ ApplicationWindow {
         }
     }
 
+    FocusTimer {
+        id: sessionTimer
+        objectName: "focusTimer"
+        onFinished: {
+            toast.show("Время вышло. Пора сделать перерыв")
+            root.alert(5000)
+        }
+    }
+    ShortcutsDialog { id: shortcuts; objectName: "shortcutsDialog" }
+    Shortcut {
+        sequence: "F1"
+        enabled: !root.anyDialogOpen
+        onActivated: shortcuts.open()
+    }
+    Shortcut { sequence: "Ctrl+1"; enabled: !root.anyDialogOpen; onActivated: root.currentPage = 0 }
+    Shortcut { sequence: "Ctrl+2"; enabled: !root.anyDialogOpen; onActivated: root.currentPage = 1 }
+    Shortcut { sequence: "Ctrl+3"; enabled: !root.anyDialogOpen; onActivated: root.currentPage = 2 }
+    Shortcut { sequence: "Ctrl+4"; enabled: !root.anyDialogOpen; onActivated: root.currentPage = 3 }
+
     // ---- клавиатурные сокращения окна (см. docs/SHORTCUTS.md) ----
     Shortcut {
-        sequences: [StandardKey.New, "Ctrl+N"]
+        sequence: "Ctrl+N"
         enabled: root._allow("new_task")
         onActivated: root._newTaskOnCurrentPage()
     }
@@ -207,7 +234,7 @@ ApplicationWindow {
         sequences: ["Ctrl+F", "Meta+F"]
         // Ctrl+F while already open must refocus the field, so it bypasses the
         // overlay's dialog guard while retaining the typing-safe Ctrl policy.
-        enabled: uiVm.allowShortcut("search", root._typingNow(), false)
+        enabled: !globalSearch.childDialogOpen && (globalSearch.visible || root._allow("search"))
         onActivated: searchVm.openSearch()
     }
     Shortcut {
@@ -310,26 +337,9 @@ ApplicationWindow {
         onActionTriggered: undoVm.undo()
     }
 
-    AppButton {
-        objectName: "undoLastActionButton"
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.margins: Theme.spacingMd
-        visible: undoVm.canUndo && !root.anyDialogOpen && !toast.visible
-        text: "Отменить"
-        variant: "secondary"
-        onClicked: undoVm.undo()
-        ToolTip.visible: hovered
-        ToolTip.text: undoVm.actionLabel + " (Ctrl+Z)"
-        Accessible.name: "Отменить: " + undoVm.actionLabel
-    }
     Connections {
         target: undoVm
-        function onActionRecorded(label) {
-            // Task viewmodels emit their success message after the service
-            // records history; show the action once that update has finished.
-            Qt.callLater(function() { toast.showAction(label, "Отменить") })
-        }
+        function onActionRecorded(label) { toast.queueAction(label, "Отменить") }
         function onToastMessage(text) { toast.show(text) }
         function onToastError(text) { toast.showError(text) }
     }

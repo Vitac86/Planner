@@ -6,7 +6,6 @@ import "../theme"
 Item {
     id: handle
     property string taskUid: ""
-    property bool enabled: true
     property bool highlighted: false
     signal resizeStarted(string uid, string edge)
     signal resizeMoved(real x, real y, bool shift)
@@ -31,18 +30,24 @@ Item {
         enabled: handle.enabled
         cursorShape: Qt.SizeVerCursor
         preventStealing: true
+        property real pressY: 0
+        property bool resizing: false
         onPressed: mouse => {
-            handle.resizeStarted(handle.taskUid, "end")
-            handle.resizeMoved(mouse.x, mouse.y,
-                               (mouse.modifiers & Qt.ShiftModifier) !== 0)
+            pressY = mouse.y
+            resizing = false
         }
         onPositionChanged: mouse => {
-            if (pressed)
-                handle.resizeMoved(mouse.x, mouse.y,
+            if (!pressed) return
+            if (!resizing && Math.abs(mouse.y - pressY) >= Qt.styleHints.startDragDistance) {
+                resizing = true
+                handle.resizeStarted(handle.taskUid, "end")
+            }
+            if (resizing)
+                handle.resizeMoved(mouse.x, mouse.y + height - pressY,
                                    (mouse.modifiers & Qt.ShiftModifier) !== 0)
         }
-        onReleased: handle.resizeFinished()
-        onCanceled: handle.resizeCanceled()
+        onReleased: if (resizing) handle.resizeFinished()
+        onCanceled: if (resizing) handle.resizeCanceled()
     }
 
     Accessible.role: Accessible.Slider

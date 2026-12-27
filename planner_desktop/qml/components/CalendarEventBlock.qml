@@ -73,6 +73,8 @@ Rectangle {
                 font.weight: Font.DemiBold
                 color: block.completed ? Theme.success : Theme.textPrimary
                 font.strikeout: block.completed
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                maximumLineCount: block.height >= 60 ? 2 : 1
                 elide: Text.ElideRight
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -110,7 +112,8 @@ Rectangle {
 
         Label {
             visible: block.roomy
-            text: block.eventData.gridTimeLabel || block.eventData.timeLabel || ""
+            text: block.width >= 94 ? block.eventData.gridTimeLabel
+                  : (block.eventData.gridTimeLabel || "").slice(0, 5)
             font.pixelSize: Theme.fontCaption - 1
             font.family: Theme.fontFamily
             color: Theme.textSecondary
@@ -120,7 +123,7 @@ Rectangle {
         }
 
         RowLayout {
-            visible: block.spacious
+            visible: block.spacious && block.height >= 90 && block.priority > 0
             Layout.fillWidth: true
             spacing: 3
             AppIcon {
@@ -149,10 +152,12 @@ Rectangle {
         id: eventHover
         cursorShape: block.actionsEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
+    ToolTip.visible: eventHover.hovered && !block.dragActivated
+    ToolTip.delay: 450
+    ToolTip.text: (block.eventData.title || "") + " · " + (block.eventData.gridTimeLabel || "")
     MouseArea {
         id: bodyMouse
         anchors.fill: parent
-        anchors.bottomMargin: 8
         enabled: block.actionsEnabled
         acceptedButtons: Qt.LeftButton
         hoverEnabled: true

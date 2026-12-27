@@ -149,3 +149,63 @@ def test_keyboard_event_selection_follows_visible_geometry_order():
     assert vm.selectedUid == "second"
     vm.selectPreviousEvent()
     assert vm.selectedUid == "first"
+
+
+def test_free_time_uses_real_overlaps_and_work_hours_even_with_hidden_agenda_rows():
+    from planner_desktop.viewmodels.preferences_viewmodel import PreferencesViewModel
+
+    prefs = PreferencesViewModel()
+    prefs.setWorkHours(9, 16)
+    prefs.setDefaultDurationMinutes(90)
+    vm = CalendarViewModel(
+        repository=FakeTaskRepository(seed=False), preferences=prefs,
+        now_provider=lambda: NOW + timedelta(seconds=1),
+    )
+    assert vm.suggestFreeTime() == "10:45"
+    add(vm, "reminder", NOW.replace(hour=0), all_day=True)
+    add(vm, "overlap1", NOW.replace(hour=11), minutes=75)
+    add(vm, "overlap2", NOW.replace(hour=12), minutes=35)
+    add(vm, "inside", NOW.replace(hour=12, minute=40), minutes=10)
+    vm.setFilter("daily")
+    assert vm.suggestFreeTime() == "13:15"
+    # A task starting exactly when the proposed one ends still fits.
+    add(vm, "boundary", NOW.replace(hour=14, minute=45), minutes=75)
+    assert vm.suggestFreeTime() == "13:15"
+    prefs.setDefaultDurationMinutes(95)
+    errors = []
+    vm.toastError.connect(errors.append)
+    assert vm.suggestFreeTime() == ""
+    assert "95" in errors[-1]
+
+
+def test_free_time_accounts_for_overnight_and_never_suggests_a_past_date():
+    vm = make_vm()
+    add(vm, "night", NOW.replace(hour=22), end=datetime(2026, 7, 15, 8, 5))
+    vm.nextDay()
+    assert vm.suggestFreeTime() == "08:15"
+    vm.selectDate("2026-07-13")
+    assert vm.suggestFreeTime() == ""
+
+
+def test_keyboard_selection_follows_the_event_across_weekdays_and_filters():
+    vm = make_vm()
+    add(vm, "monday", NOW - timedelta(days=1))
+    add(vm, "wednesday", NOW + timedelta(days=1))
+    vm.selectNextEvent()
+    assert vm.selectedDateText == "2026-07-13"
+    assert vm.selectedUids == ["monday"]
+    vm.setFilter("completed")
+    vm.selectNextEvent()
+    assert vm.selectedDateText == "2026-07-15"
+    assert vm.selectedTask["uid"] == "wednesday"
+    assert vm.filterMode == "completed"
+    assert vm.selectedUids == []  # Never include filtered rows in bulk operations.
+
+
+def test_go_to_today_does_not_land_on_friday_during_the_weekend():
+    vm = make_vm(datetime(2026, 7, 19, 9))
+    vm.setDisplayMode(DISPLAY_WORK_WEEK)
+    vm.goToToday()
+    assert vm.selectedDateText == "2026-07-19"
+    assert vm.displayMode == DISPLAY_WEEK
+    assert vm.selectedDateText in dates(vm)

@@ -37,7 +37,8 @@ Panel {
             Badge { text: String(panel.tasks.length) }
         }
         Label {
-            text: "Перетащите задачу в слот или на весь день"
+            text: "Перетащите в сетку или на строку «Весь день»"
+            visible: panel.tasks.length > 0
             font.pixelSize: Theme.fontCaption
             font.family: Theme.fontFamily
             color: Theme.textMuted
@@ -51,7 +52,8 @@ Panel {
             objectName: "calendarUndatedTaskList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 120
+            visible: panel.tasks.length > 0
+            Layout.minimumHeight: 0
             clip: true
             spacing: Theme.spacingSm
             model: panel.tasks
@@ -84,7 +86,7 @@ Panel {
             Layout.fillHeight: true
             iconName: "calendar"
             text: "Задач без даты нет"
-            hint: "Новые недатированные задачи появятся здесь"
+            hint: "Здесь появятся задачи, для которых вы ещё не выбрали дату"
         }
     }
 

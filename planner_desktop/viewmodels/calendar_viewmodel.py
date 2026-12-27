@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
+from math import ceil
 from typing import Any, Dict, Iterable, List, Optional
 
 from PySide6.QtCore import Property, Signal, Slot
@@ -217,16 +218,15 @@ class CalendarViewModel(TaskActionsViewModel):
 
     @Slot(str)
     def setResponsiveMode(self, mode: str) -> None:
-        """Compact Calendar intentionally defaults to one readable day.
+        """Keep the user's saved view on resize, including a compact week.
 
-        Expanding the window does not jump the user back to another mode;
-        multi-day modes remain directly available from the switch.
+        Standalone instances without preferences start compact views in day mode.
         """
         if mode == self._responsive_mode:
             return
         self._responsive_mode = mode
         self.responsiveModeChanged.emit()
-        if mode == "compact" and self._display_mode != DISPLAY_DAY:
+        if mode == "compact" and self._preferences is None and self._display_mode != DISPLAY_DAY:
             self.setDisplayMode(DISPLAY_DAY)
 
     @Property(str, notify=responsiveModeChanged)
@@ -513,6 +513,39 @@ class CalendarViewModel(TaskActionsViewModel):
             min(self._grid_config.visible_end_minute - 60, minute),
         )
 
+    @Slot(result=str)
+    def suggestFreeTime(self) -> str:
+        """First quarter-hour start within working hours on the chosen day.
+
+        Use the actual intervals, including cross-midnight events and rows
+        hidden by the agenda filter. All-day reminders don't reserve time.
+        """
+        day, now = self._selected_day(), self._now()
+        if day < now.date():
+            self.toastError.emit("Чтобы найти свободное время, выберите сегодня или будущую дату.")
+            return ""
+        duration = (self._preferences.defaultDurationMinutes
+                    if self._preferences is not None else 60)
+        midnight = datetime.combine(day, time.min)
+
+        def round_up(moment: datetime) -> int:
+            seconds = (moment.replace(tzinfo=None) - midnight).total_seconds()
+            return ceil(seconds / 900) * 15
+
+        minute = self._grid_config.visible_start_minute
+        if day == now.date():
+            minute = max(minute, round_up(now))
+        for task in self._tasks_for(day):
+            if task.is_all_day or task.start is None:
+                continue
+            if midnight + timedelta(minutes=minute + duration) <= task.start.replace(tzinfo=None):
+                break
+            minute = max(minute, round_up(_task_end(task)))
+        if minute + duration <= self._grid_config.visible_end_minute:
+            return _format_minute(minute)
+        self.toastError.emit(f"В рабочие часы нет свободного интервала на {duration} мин.")
+        return ""
+
     # ---- Phase 2.2 drag/resize interaction state -------------------------------
 
     @Property(bool, notify=interactionChanged)
@@ -674,8 +707,8 @@ class CalendarViewModel(TaskActionsViewModel):
         self._dragged_uid = task_uid
         self._drag_source_kind = source.value
         self._drag_proposal = None
-        self.selectTask(task_uid)
         self.interactionChanged.emit()
+        self.selectTask(task_uid)
         return True
 
     @Slot(str, float, float, float, float, bool)
@@ -692,8 +725,11 @@ class CalendarViewModel(TaskActionsViewModel):
         try:
             zone = DropZoneKind(kind)
         except ValueError:
-            zone = DropZoneKind.TIMED_GRID
-            width = 0
+            # Leaving the grid invalidates the last preview. A later pointer
+            # move can still enter the grid or the undated side panel.
+            self._drag_proposal = None
+            self.interactionChanged.emit()
+            return
         target = target_from_mouse(
             x, y, width, height, self._visible_dates(), kind=zone, shift=shift,
             visible_start_minute=self._grid_config.visible_start_minute,
@@ -759,6 +795,9 @@ class CalendarViewModel(TaskActionsViewModel):
 
     @Slot(result=bool)
     def commitDrop(self) -> bool:
+        if self._drag_proposal is None:
+            self.cancelDrag()
+            return False
         task = self._service.get_task(self._dragged_uid)
         if (
             task is not None
@@ -803,7 +842,7 @@ class CalendarViewModel(TaskActionsViewModel):
             self.toastError.emit(" ".join(result.errors))
             self._emit_data_changed()
             return False
-        self.selectTask(uid)
+        self.selectEvent(uid)
         self._notify_mutation("Расписание обновлено")
         return True
 
@@ -822,8 +861,8 @@ class CalendarViewModel(TaskActionsViewModel):
         self._resize_uid = task_uid
         self._resize_edge = resize_edge
         self._resize_proposal = None
-        self.selectTask(task_uid)
         self.interactionChanged.emit()
+        self.selectTask(task_uid)
         return True
 
     @Slot(str, float, float, bool)
@@ -877,6 +916,9 @@ class CalendarViewModel(TaskActionsViewModel):
 
     @Slot(result=bool)
     def commitResize(self) -> bool:
+        if self._resize_proposal is None:
+            self.cancelResize()
+            return False
         task = self._service.get_task(self._resize_uid)
         if (
             task is not None
@@ -948,7 +990,7 @@ class CalendarViewModel(TaskActionsViewModel):
         if not result.ok:
             self.toastError.emit(" ".join(result.errors))
             return False
-        self.selectTask(uid)
+        self.selectEvent(uid)
         self._notify_mutation("Расписание обновлено")
         return True
 
@@ -1080,10 +1122,10 @@ class CalendarViewModel(TaskActionsViewModel):
     def goToToday(self) -> None:
         self.clearSelection()
         today = self._now().date()
+        if self._display_mode == DISPLAY_WORK_WEEK and today.weekday() > 4:
+            self.setDisplayMode(DISPLAY_WEEK)
         self._week_start = _monday_of(today)
         self._selected_index = today.weekday()
-        if self._display_mode == DISPLAY_WORK_WEEK and self._selected_index > 4:
-            self._selected_index = 4
         self._ensure_visible()
         self.weekChanged.emit()
         self.selectionChanged.emit()
@@ -1093,6 +1135,17 @@ class CalendarViewModel(TaskActionsViewModel):
 
     @Slot(str)
     def selectEvent(self, uid: str) -> None:
+        # The agenda and the grid share a selection. Keyboard navigation can
+        # reach a different date, or a task excluded by the agenda filter.
+        task = self._service.get_task(uid)
+        if task is None:
+            return
+        if not self._task_occurs_on(task, self._selected_day()):
+            for day in self._visible_dates():
+                if self._task_occurs_on(task, day):
+                    self.selectDate(day.isoformat())
+                    break
+        self.clearSelection()
         self.selectTask(uid)
 
     @Slot(str)
@@ -1202,11 +1255,11 @@ class CalendarViewModel(TaskActionsViewModel):
             self.clearSelection()
             return
         if self._selected_uid not in uids:
-            self.selectTask(uids[0] if direction >= 0 else uids[-1])
+            self.selectEvent(uids[0] if direction >= 0 else uids[-1])
             return
         index = uids.index(self._selected_uid)
         index = max(0, min(len(uids) - 1, index + direction))
-        self.selectTask(uids[index])
+        self.selectEvent(uids[index])
 
     def _selected_day(self) -> date:
         return self._week_start + timedelta(days=self._selected_index)
@@ -1235,7 +1288,7 @@ class CalendarViewModel(TaskActionsViewModel):
         ]
         tasks.sort(key=lambda task: (
             0 if task.is_all_day else 1,
-            task.start or datetime.min,
+            task.start.replace(tzinfo=None) if task.start else datetime.min,
             task.uid,
         ))
         return tasks

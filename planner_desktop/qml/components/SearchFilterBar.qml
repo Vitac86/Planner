@@ -9,6 +9,7 @@ ColumnLayout {
     property var vm: null
     property bool compact: false
     spacing: Theme.spacingSm
+    readonly property bool popupOpen: scopeCombo.popup.visible || priorityCombo.popup.visible || kindCombo.popup.visible
 
     SegmentedControl {
         Layout.fillWidth: true
@@ -21,12 +22,28 @@ ColumnLayout {
         Accessible.name: "Фильтр состояния задач"
         onSelected: value => bar.vm.setStatusFilter(value)
     }
-    Flow {
+    component Filter: AppComboBox {
+        id: filter
+        Layout.fillWidth: true
+        Layout.preferredWidth: 180
+        Layout.minimumWidth: 0
+        font.pixelSize: 13
+        implicitHeight: 38
+        leftPadding: 12
+        rightPadding: 28
+        background: Rectangle {
+            radius: Theme.radiusSmall
+            color: filter.hovered ? Theme.surfaceHover : Theme.surface
+            border.color: filter.activeFocus || filter.currentIndex > 0 ? Theme.accent : Theme.borderStrong
+        }
+
+    }
+
+    RowLayout {
         Layout.fillWidth: true
         spacing: Theme.spacingSm
-        ComboBox {
+        Filter {
             id: scopeCombo
-            width: bar.compact ? 190 : 220
             model: [
                 { text: "Любое расписание", value: "all" },
                 { text: "Сегодня", value: "today" },
@@ -43,17 +60,15 @@ ColumnLayout {
             Accessible.name: "Фильтр расписания"
             onActivated: bar.vm.setScopeFilter(model[currentIndex].value)
         }
-        ComboBox {
+        Filter {
             id: priorityCombo
-            width: bar.compact ? 170 : 190
             model: ["Любой приоритет", "Без приоритета", "Низкий", "Средний", "Высокий"]
             currentIndex: bar.vm ? bar.vm.priorityFilter + 1 : 0
             Accessible.name: "Фильтр приоритета"
             onActivated: bar.vm.setPriorityFilter(currentIndex - 1)
         }
-        ComboBox {
+        Filter {
             id: kindCombo
-            width: bar.compact ? 170 : 190
             model: [
                 { text: "Любой вид", value: "all" },
                 { text: "Обычные", value: "ordinary" },
@@ -70,7 +85,9 @@ ColumnLayout {
         }
         AppButton {
             visible: bar.vm && bar.vm.activeFilterCount > 0
-            text: "Сбросить"
+            text: bar.compact ? "" : "Сбросить"
+            ToolTip.text: "Сбросить фильтры"
+            ToolTip.visible: hovered
             iconName: "refresh"
             variant: "ghost"
             Accessible.name: "Сбросить все фильтры поиска"

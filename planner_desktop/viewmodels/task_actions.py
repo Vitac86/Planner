@@ -864,6 +864,7 @@ class TaskActionsViewModel(QObject):
             tag = tag_service.create(name)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+        self.selectedTaskChanged.emit()
         self.tasksMutated.emit()
         return {"ok": True, "id": tag.id, "name": tag.name, "error": ""}
 

@@ -26,7 +26,7 @@ Flow {
 
             readonly property bool active: bar.currentPreset === modelData.id
             implicitHeight: 28
-            implicitWidth: chipLabel.implicitWidth + 20
+            implicitWidth: chipLabel.implicitWidth + 14
             radius: Theme.radiusPill
             color: chip.active ? Theme.accentSoft
                  : chipHover.hovered ? Theme.surfaceHover : Theme.surface

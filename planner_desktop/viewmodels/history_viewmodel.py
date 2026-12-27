@@ -97,6 +97,12 @@ class HistoryViewModel(TaskActionsViewModel):
     def _emit_data_changed(self) -> None:
         self.historyChanged.emit()
 
+    def _prune_selection(self) -> None:
+        super()._prune_selection()
+        if self._selected_uid and self._selected_uid not in self._selection.visible:
+            self._selected_uid = next(iter(self._selection.selected), "")
+            self.selectedTaskChanged.emit()
+
     def _visible_task_uids(self) -> List[str]:
         return [
             entry.uid
@@ -128,7 +134,7 @@ class HistoryViewModel(TaskActionsViewModel):
                 row["tags"] = list(task.tags[:3]) if task is not None else []
                 row["tagOverflow"] = max(0, len(task.tags) - 3) if task is not None else 0
                 occurrence = (
-                    self.editorDataFor(task.uid) if task is not None else {}
+                    self.editorDataFor(task.uid) if task and task.is_series_occurrence else {}
                 )
                 row["occurrenceSyncStatus"] = occurrence.get(
                     "occurrenceSyncStatus", ""

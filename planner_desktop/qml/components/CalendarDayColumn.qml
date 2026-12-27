@@ -13,11 +13,10 @@ Item {
     property int visibleEndHour: 23
     property real hourHeight: 64
     property bool actionsEnabled: true
+    property int selectedMinute: -1
 
-    signal daySelected(int dayIndex)
     signal eventSelected(string uid)
     signal eventEditRequested(string uid)
-    signal emptyTimeSelected(string dateText, int minute)
     signal dragStarted(string uid, string sourceKind)
     signal dragPointer(string uid, real x, real y, bool shift)
     signal dragFinished()
@@ -56,19 +55,16 @@ Item {
         color: Theme.borderStrong
     }
 
-    // Empty-space selection only; it never creates a task in Phase 2.1.
-    MouseArea {
-        anchors.fill: parent
-        z: 1
-        onClicked: mouse => {
-            column.forceActiveFocus()
-            column.daySelected(column.dayData.dayIndex)
-            var raw = column.visibleStartHour * 60
-                      + mouse.y / column.height
-                        * (column.visibleEndHour - column.visibleStartHour) * 60
-            var snapped = Math.round(raw / 15) * 15
-            column.emptyTimeSelected(column.dayData.dateText, snapped)
-        }
+    Rectangle {
+        visible: column.selectedMinute >= 0
+        x: 3
+        y: (column.selectedMinute / 60 - column.visibleStartHour) * column.hourHeight
+        width: column.width - 6
+        height: column.hourHeight / 4
+        radius: 4
+        color: Theme.accentSoftHover
+        border.color: Theme.accent
+        border.width: 1
     }
 
     Repeater {
